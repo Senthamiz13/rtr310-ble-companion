@@ -129,6 +129,24 @@ public final class BikeBleService extends Service {
     private int lastMusicCommand = -1;
     private long lastMusicCommandAt;
 
+    // Static reference to the navigation listener (set by the listener on creation)
+    private static NavNotificationListener navListener;
+    // Static reference to the current service instance (for accessing connected state from static methods)
+    private static BikeBleService instance;
+
+    static void setNavListener(NavNotificationListener listener) {
+        navListener = listener;
+        // If bike is already connected, give the new listener the service reference immediately
+        // This handles the case where NotificationListenerService gets disconnected/reconnected by the system
+        if (listener != null && instance != null && instance.connected) {
+            listener.setBleService(instance);
+        }
+    }
+
+    static NavNotificationListener getNavListener() {
+        return navListener;
+    }
+
     private final ScanCallback scanCallback = new ScanCallback() {
         @Override public void onScanResult(int callbackType, ScanResult result) {
             BluetoothDevice device = result.getDevice();
@@ -162,6 +180,13 @@ public final class BikeBleService extends Service {
                 log("gatt_connected", mapOf("name", connectedName, "status", status));
                 mainHandler.post(BikeBleService.this::startOngoingNotification);
                 notifyBikeUpdated();
+
+                // Give NavNotificationListener the BLE service reference so it can detect bike model
+                // and send navigation frames in the correct format (0x6D for Apache)
+                if (navListener != null) {
+                    navListener.setBleService(BikeBleService.this);
+                }
+
                 negotiatedMtu = 23;
                 serviceDiscoveryStarted = false;
                 boolean mtuRequestStarted = false;
@@ -178,6 +203,12 @@ public final class BikeBleService extends Service {
                 mainHandler.post(BikeBleService.this::startOngoingNotification);
                 notifyBikeUpdated();
                 closeGatt(callbackGatt);
+
+                // Clear navigation listener's service reference
+                if (navListener != null) {
+                    navListener.setBleService(null);
+                }
+
                 if (wantsConnection) mainHandler.postDelayed(this::restartScan, 1800);
             }
         }
@@ -243,6 +274,11 @@ public final class BikeBleService extends Service {
                 log("notification_subscription_active", mapOf("status", status));
                 notifyBikeUpdated();
                 beginPhoneSession();
+
+                // Give the navigation listener a reference to this service for sending frames
+                if (navListener != null) {
+                    navListener.setBleService(BikeBleService.this);
+                }
             } else {
                 connectionMessage = "Could not subscribe to telemetry (" + status + ")";
                 log("notification_subscription_failed", mapOf("status", status));
@@ -272,6 +308,7 @@ public final class BikeBleService extends Service {
 
     @Override public void onCreate() {
         super.onCreate();
+        instance = this;
         BluetoothManager manager = (BluetoothManager) getSystemService(BLUETOOTH_SERVICE);
         adapter = manager == null ? null : manager.getAdapter();
         SharedPreferences prefs = getPrefs();
@@ -297,6 +334,7 @@ public final class BikeBleService extends Service {
         wantsConnection = false;
         stopScan();
         if (gatt != null) closeGatt(gatt);
+        instance = null;
         try { if (sessionWriter != null) sessionWriter.close(); } catch (IOException ignored) { }
         writes.shutdownNow();
         super.onDestroy();
@@ -312,6 +350,254 @@ public final class BikeBleService extends Service {
     String getPreferredName() { return preferredName; }
     int getNotificationCount() { return notificationCount; }
     Map<String, String> getTelemetry() { return telemetry; }
+    String getTelemetryValue(String key) { return telemetry.get(key); }
+
+    // Get parsed U399LoggedData (frames 0x12/0x14)
+    BikeProtocol.U399LoggedData getLoggedData() {
+        String speedStr = telemetry.get("speed");
+        if (speedStr == null) return null;
+        BikeProtocol.U399LoggedData data = new BikeProtocol.U399LoggedData();
+        data.speed = Float.parseFloat(speedStr);
+        data.avgSpeed = parseFloat(telemetry.get("avgSpeed"), 0f);
+        data.batteryVoltage = parseFloat(telemetry.get("batteryVoltage"), 0f);
+        data.engineRPM = parseInt(telemetry.get("engineRPM"), 0);
+        data.engineTemperature = parseInt(telemetry.get("engineTemperature"), 0);
+        data.intakeAirTemperature = parseInt(telemetry.get("intakeAirTemperature"), 0);
+        data.mileage = parseFloat(telemetry.get("mileage"), 0f);
+        data.odometer = parseLong(telemetry.get("odometer"), 0L);
+        data.throttlePosition = parseInt(telemetry.get("throttlePosition"), 0);
+        data.fuelLevel = parseFloat(telemetry.get("fuelLevel"), 0f);
+        data.leanAngle = parseFloat(telemetry.get("leanAngle"), 0f);
+        data.wheelAngleOffset = parseInt(telemetry.get("wheelAngleOffset"), 0);
+        data.checksum = parseInt(telemetry.get("checksum"), 0);
+        data.dataId = parseInt(telemetry.get("dataId"), 0);
+        data.gearPosition = parseInt(telemetry.get("gearPosition"), 0);
+        data.tripMeter = parseFloat(telemetry.get("tripMeter"), 0f);
+        data.isValid = true;
+        return data;
+    }
+
+    // Get parsed PerformanceMetrics (frame 0x5F)
+    BikeProtocol.PerformanceMetrics getPerformanceMetrics() {
+        String z60Str = telemetry.get("zeroToSixtySeconds");
+        if (z60Str == null) return null;
+        BikeProtocol.PerformanceMetrics pm = new BikeProtocol.PerformanceMetrics();
+        pm.zeroToSixtySeconds = parseFloat(z60Str, 0f);
+        pm.zeroToHundredSeconds = parseFloat(telemetry.get("zeroToHundredSeconds"), 0f);
+        pm.maxGForceLateral = parseFloat(telemetry.get("maxGForceLateral"), 0f);
+        pm.maxGForceLongitudinal = parseFloat(telemetry.get("maxGForceLongitudinal"), 0f);
+        pm.maxAcceleration = parseFloat(telemetry.get("maxAcceleration"), 0f);
+        pm.maxDeceleration = parseFloat(telemetry.get("maxDeceleration"), 0f);
+        pm.maxLeanAngle = parseFloat(telemetry.get("maxLeanAngle"), 0f);
+        pm.maxWheelieAngle = parseFloat(telemetry.get("maxWheelieAngle"), 0f);
+        pm.lapCount = parseInt(telemetry.get("lapCount"), 0);
+        pm.bestLapTimeMs = parseLong(telemetry.get("bestLapTimeMs"), 0L);
+        pm.isValid = true;
+        return pm;
+    }
+
+    // Get parsed TPMS data
+    BikeProtocol.TPMSData getFrontTPMS() {
+        String pressureStr = telemetry.get("frontPressureKpa");
+        if (pressureStr == null) return null;
+        BikeProtocol.TPMSData data = new BikeProtocol.TPMSData();
+        data.pressureKpa = parseFloat(pressureStr, 0f);
+        data.temperatureC = parseFloat(telemetry.get("frontTemperatureC"), 0f);
+        data.batteryPercent = parseInt(telemetry.get("frontBatteryPercent"), 0);
+        data.sensorMac = telemetry.get("frontSensorMac");
+        data.sensorStatus = parseInt(telemetry.get("frontSensorStatus"), 0);
+        data.timestamp = parseLong(telemetry.get("frontTimestamp"), 0L);
+        data.isValid = true;
+        return data;
+    }
+
+    BikeProtocol.TPMSData getRearTPMS() {
+        String pressureStr = telemetry.get("rearPressureKpa");
+        if (pressureStr == null) return null;
+        BikeProtocol.TPMSData data = new BikeProtocol.TPMSData();
+        data.pressureKpa = parseFloat(pressureStr, 0f);
+        data.temperatureC = parseFloat(telemetry.get("rearTemperatureC"), 0f);
+        data.batteryPercent = parseInt(telemetry.get("rearBatteryPercent"), 0);
+        data.sensorMac = telemetry.get("rearSensorMac");
+        data.sensorStatus = parseInt(telemetry.get("rearSensorStatus"), 0);
+        data.timestamp = parseLong(telemetry.get("rearTimestamp"), 0L);
+        data.isValid = true;
+        return data;
+    }
+
+    // Get parsed Voice Assist status
+    BikeProtocol.VoiceAssistStatus getVoiceAssistStatus() {
+        String activeStr = telemetry.get("isActive");
+        if (activeStr == null) return null;
+        BikeProtocol.VoiceAssistStatus vas = new BikeProtocol.VoiceAssistStatus();
+        vas.isActive = Boolean.parseBoolean(activeStr);
+        vas.isListening = Boolean.parseBoolean(telemetry.getOrDefault("isListening", "false"));
+        vas.wakeWordDetected = parseInt(telemetry.get("wakeWordDetected"), 0);
+        vas.commandId = parseInt(telemetry.get("commandId"), 0);
+        vas.confidence = parseFloat(telemetry.get("confidence"), 0f);
+        return vas;
+    }
+
+    // Get parsed Crash Alert data
+    BikeProtocol.CrashAlertData getCrashAlertData() {
+        String alertTypeStr = telemetry.get("alertType");
+        if (alertTypeStr == null) return null;
+        BikeProtocol.CrashAlertData cad = new BikeProtocol.CrashAlertData();
+        cad.alertType = parseInt(alertTypeStr, 0);
+        cad.severity = parseInt(telemetry.get("severity"), 0);
+        cad.timestamp = parseLong(telemetry.get("timestamp"), 0L);
+        cad.gForceX = parseFloat(telemetry.get("gForceX"), 0f);
+        cad.gForceY = parseFloat(telemetry.get("gForceY"), 0f);
+        cad.gForceZ = parseFloat(telemetry.get("gForceZ"), 0f);
+        cad.leanAngle = parseFloat(telemetry.get("leanAngle"), 0f);
+        cad.speedKph = parseFloat(telemetry.get("speedKph"), 0f);
+        cad.smsSent = Boolean.parseBoolean(telemetry.getOrDefault("smsSent", "false"));
+        cad.callInitiated = Boolean.parseBoolean(telemetry.getOrDefault("callInitiated", "false"));
+        cad.emergencyContact = telemetry.get("emergencyContact");
+        cad.isValid = true;
+        return cad;
+    }
+
+    // Get parsed DigiDoc data
+    BikeProtocol.DigiDocData getDigiDocData() {
+        String docTypeStr = telemetry.get("docType");
+        if (docTypeStr == null) return null;
+        BikeProtocol.DigiDocData dd = new BikeProtocol.DigiDocData();
+        dd.docType = parseInt(docTypeStr, 0);
+        dd.status = parseInt(telemetry.get("status"), 0);
+        dd.docNumber = telemetry.get("docNumber");
+        dd.issueDate = parseLong(telemetry.get("issueDate"), 0L);
+        dd.expiryDate = parseLong(telemetry.get("expiryDate"), 0L);
+        dd.issuingAuthority = telemetry.get("issuingAuthority");
+        dd.isValid = true;
+        return dd;
+    }
+
+    // Get parsed Vehicle Info
+    BikeProtocol.VehicleInfo getVehicleInfo() {
+        String vinStr = telemetry.get("vin");
+        if (vinStr == null || vinStr.isEmpty()) return null;
+        BikeProtocol.VehicleInfo vi = new BikeProtocol.VehicleInfo();
+        vi.vin = vinStr;
+        vi.modelName = telemetry.get("modelName");
+        vi.year = parseInt(telemetry.get("year"), 0);
+        vi.firmwareVersion = telemetry.get("firmwareVersion");
+        vi.hardwareVersion = telemetry.get("hardwareVersion");
+        vi.engineType = parseInt(telemetry.get("engineType"), 0);
+        vi.displacementCc = parseInt(telemetry.get("displacementCc"), 0);
+        vi.maxPowerPs = parseInt(telemetry.get("maxPowerPs"), 0);
+        vi.maxTorqueNm = parseInt(telemetry.get("maxTorqueNm"), 0);
+        vi.absType = telemetry.get("absType");
+        vi.variant = telemetry.get("variant");
+        vi.color = telemetry.get("color");
+        vi.manufactureDate = parseLong(telemetry.get("manufactureDate"), 0L);
+        return vi;
+    }
+
+    // Get parsed OTA Update Info
+    BikeProtocol.OtaUpdateInfo getOtaUpdateInfo() {
+        String updateTypeStr = telemetry.get("updateType");
+        if (updateTypeStr == null) return null;
+        BikeProtocol.OtaUpdateInfo ota = new BikeProtocol.OtaUpdateInfo();
+        ota.updateType = parseInt(updateTypeStr, 0);
+        ota.status = parseInt(telemetry.get("status"), 0);
+        ota.progressPercent = parseInt(telemetry.get("progressPercent"), 0);
+        ota.currentVersion = telemetry.get("currentVersion");
+        ota.targetVersion = telemetry.get("targetVersion");
+        ota.fileSize = parseLong(telemetry.get("fileSize"), 0L);
+        ota.downloadedBytes = parseLong(telemetry.get("downloadedBytes"), 0L);
+        ota.releaseNotes = telemetry.get("releaseNotes");
+        ota.mandatory = Boolean.parseBoolean(telemetry.getOrDefault("mandatory", "false"));
+        ota.errorCode = parseInt(telemetry.get("errorCode"), 0);
+        ota.isValid = true;
+        return ota;
+    }
+
+    // Get parsed Navigation Data
+    BikeProtocol.NavigationData getNavigationDataParsed() {
+        String maneuverStr = telemetry.get("maneuverType");
+        if (maneuverStr == null) return null;
+        BikeProtocol.NavigationData nav = new BikeProtocol.NavigationData();
+        nav.maneuverType = parseInt(maneuverStr, 0);
+        nav.distanceMeters = parseInt(telemetry.get("distanceMeters"), 0);
+        nav.timeSeconds = parseInt(telemetry.get("timeSeconds"), 0);
+        nav.nextRoadName = telemetry.get("nextRoadName");
+        nav.currentRoadName = telemetry.get("currentRoadName");
+        nav.nextLat = parseFloat(telemetry.get("nextLat"), 0f);
+        nav.nextLon = parseFloat(telemetry.get("nextLon"), 0f);
+        nav.totalDistanceM = parseInt(telemetry.get("totalDistanceKm"), 0) * 1000;
+        nav.totalTimeS = parseInt(telemetry.get("totalTimeMin"), 0) * 60;
+        nav.destinationName = telemetry.get("destinationName");
+        return nav;
+    }
+
+    // Get parsed Service Reminder
+    BikeProtocol.ServiceReminder getServiceReminder() {
+        String serviceTypeStr = telemetry.get("serviceType");
+        if (serviceTypeStr == null) return null;
+        BikeProtocol.ServiceReminder svc = new BikeProtocol.ServiceReminder();
+        svc.serviceType = parseInt(serviceTypeStr, 0);
+        svc.dueKm = parseInt(telemetry.get("dueKm"), 0);
+        svc.dueDays = parseInt(telemetry.get("dueDays"), 0);
+        svc.lastServiceKm = parseInt(telemetry.get("lastServiceKm"), 0);
+        svc.lastServiceDate = parseLong(telemetry.get("lastServiceDate"), 0L);
+        svc.description = telemetry.get("description");
+        return svc;
+    }
+
+    // Get parsed Trip Summary
+    BikeProtocol.TripSummary getTripSummary() {
+        String distanceStr = telemetry.get("distanceKm");
+        if (distanceStr == null) return null;
+        BikeProtocol.TripSummary trip = new BikeProtocol.TripSummary();
+        trip.distanceKm = parseFloat(distanceStr, 0f);
+        trip.durationSeconds = parseInt(telemetry.get("durationMin"), 0) * 60;
+        trip.avgSpeedKph = parseFloat(telemetry.get("avgSpeedKph"), 0f);
+        trip.maxSpeedKph = parseFloat(telemetry.get("maxSpeedKph"), 0f);
+        trip.avgMileageKmpl = parseFloat(telemetry.get("avgMileageKmpl"), 0f);
+        trip.fuelUsedL = parseFloat(telemetry.get("fuelUsedL"), 0f);
+        trip.rideMode = parseInt(telemetry.get("rideMode"), 0);
+        trip.avgLeanAngle = parseFloat(telemetry.get("avgLeanAngle"), 0f);
+        trip.maxLeanAngle = parseFloat(telemetry.get("maxLeanAngle"), 0f);
+        trip.hardBrakingEvents = parseInt(telemetry.get("hardBrakingEvents"), 0);
+        trip.hardAccelEvents = parseInt(telemetry.get("hardAccelEvents"), 0);
+        return trip;
+    }
+
+    // Get parsed Helmet Data
+    BikeProtocol.HelmetData getHelmetData() {
+        String helmetTypeStr = telemetry.get("helmetType");
+        if (helmetTypeStr == null) return null;
+        BikeProtocol.HelmetData helmet = new BikeProtocol.HelmetData();
+        helmet.helmetType = parseInt(helmetTypeStr, 0);
+        helmet.batteryPercent = parseInt(telemetry.get("batteryPercent"), 0);
+        helmet.connected = Boolean.parseBoolean(telemetry.getOrDefault("connected", "false"));
+        helmet.signalStrength = parseInt(telemetry.get("signalStrength"), 0);
+        helmet.firmwareVersion = telemetry.get("firmwareVersion");
+        helmet.micActive = Boolean.parseBoolean(telemetry.getOrDefault("micActive", "false"));
+        helmet.speakerActive = Boolean.parseBoolean(telemetry.getOrDefault("speakerActive", "false"));
+        helmet.volumeLevel = parseInt(telemetry.get("volumeLevel"), 0);
+        return helmet;
+    }
+
+    private static float parseFloat(String s, float def) {
+        try { return s != null ? Float.parseFloat(s) : def; } catch (NumberFormatException e) { return def; }
+    }
+    private static int parseInt(String s, int def) {
+        try { return s != null ? Integer.parseInt(s) : def; } catch (NumberFormatException e) { return def; }
+    }
+    private static long parseLong(String s, long def) {
+        try { return s != null ? Long.parseLong(s) : def; } catch (NumberFormatException e) { return def; }
+    }
+
+    // Get navigation data from NavNotificationListener for display in MainActivity
+    Map<String, String> getNavigationData() {
+        if (navListener != null) {
+            return navListener.getNavigationDataForDisplay();
+        }
+        return new HashMap<>();
+    }
+
     List<DeviceInfo> getDevices() { synchronized (devices) { return new ArrayList<>(devices); } }
     String getTransferMessage() { return transferMessage; }
     int getTransferProgress() { return transferProgress; }
@@ -387,6 +673,282 @@ public final class BikeBleService extends Service {
         manualScanning = false;
         if (gatt != null) closeGatt(gatt);
         startScan();
+    }
+
+    // ========== NEW OUTGOING FRAMES (App -> Cluster) ==========
+
+    // Set Ride Mode (Rain/Urban/Sport/Track)
+    // Frame ID: 0x3C (inferred from APK analysis)
+    void setRideMode(int mode) {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.setRideModeFrame(mode);
+        sendFrameDirect(frame, "set_ride_mode_" + mode);
+        log("ride_mode_change_requested", mapOf("mode", mode));
+    }
+
+    // Send Caller Name to Cluster
+    // Frame prefix: [C (0x5B 0x43)
+    void sendCallerName(String callerName) {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.callerNameFrame(callerName);
+        sendFrameDirect(frame, "caller_name");
+        log("caller_name_sent", mapOf("name", callerName != null ? callerName : ""));
+    }
+
+    // Send SMS to Cluster
+    // Frame prefix: [S (0x5B 0x53)
+    void sendSMS(String sender, String body) {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.smsFrame(sender, body);
+        sendFrameDirect(frame, "sms");
+        log("sms_sent", mapOf("sender", sender != null ? sender : "", "body_length", body != null ? body.length() : 0));
+    }
+
+    // Send Location Tag
+    // Frame prefix: [\ (0x5B 0x5C)
+    void sendLocationTag(String location) {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.locationTagFrame(location);
+        sendFrameDirect(frame, "location_tag");
+        log("location_tag_sent", mapOf("location", location != null ? location : ""));
+    }
+
+    // Send Custom Message with Feedback ID
+    // Frame prefix: [L (0x5B 0x4C)
+    void sendCustomMessage(int feedbackId, String message) {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.customMessageFrame(feedbackId, message);
+        sendFrameDirect(frame, "custom_message_fb" + feedbackId);
+        log("custom_message_sent", mapOf("feedback_id", feedbackId, "message", message != null ? message : ""));
+    }
+
+    // Send Climate Frame
+    // Frame prefix: [] (0x5B 0x5D)
+    void sendClimateFrame(int temp, int fanSpeed, int mode) {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.climateFrame(temp, fanSpeed, mode);
+        sendFrameDirect(frame, "climate");
+        log("climate_sent", mapOf("temp", temp, "fan", fanSpeed, "mode", mode));
+    }
+
+    // Send Speedo Mode Change
+    // Frame ID: 0x3D (inferred)
+    void sendSpeedoModeChange(int mode) {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.speedoModeChangeFrame(mode);
+        sendFrameDirect(frame, "speedo_mode_change_" + mode);
+        log("speedo_mode_change_requested", mapOf("mode", mode));
+    }
+
+    // Send Reset Speedo Mode Change
+    // Frame ID: 0x3E (inferred)
+    void sendResetSpeedoModeChange() {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.resetSpeedoModeChangeFrame();
+        sendFrameDirect(frame, "reset_speedo_mode");
+        log("speedo_mode_reset_requested", mapOf());
+    }
+
+    // Send Illumination Control
+    // Frame ID: 0x3F (inferred)
+    void sendIllumination(int level) {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.illuminationFrame(level);
+        sendFrameDirect(frame, "illumination_" + level);
+        log("illumination_requested", mapOf("level", level));
+    }
+
+    // Send Disconnect Command to Cluster
+    // Frame ID: 0x40 (inferred)
+    void sendDisconnectCluster() {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.disconnectClusterFrame();
+        sendFrameDirect(frame, "disconnect_cluster");
+        log("disconnect_cluster_requested", mapOf());
+    }
+
+    // Send Clear Call Notification
+    // Frame ID: 0x41 (inferred)
+    void sendClearCall() {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.clearCallFrame();
+        sendFrameDirect(frame, "clear_call");
+        log("clear_call_requested", mapOf());
+    }
+
+    // Send Reject/Disconnect Call
+    // Frame ID: 0x42 (inferred)
+    void sendRejectCall() {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.rejectCallFrame();
+        sendFrameDirect(frame, "reject_call");
+        log("reject_call_requested", mapOf());
+    }
+
+    // Send Vehicle Data (Initial Sync)
+    // Frame ID: 0x43 (inferred)
+    void sendVehicleData(String vin, String model, int year, String firmware) {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.vehicleDataFrame(vin, model, year, firmware);
+        sendFrameDirect(frame, "vehicle_data");
+        log("vehicle_data_sent", mapOf("vin", vin != null ? vin : "", "model", model != null ? model : ""));
+    }
+
+    // Send Accessory Data (Helmet, etc.)
+    // Frame ID: 0x44 (inferred)
+    void sendAccessoryData(int accessoryType, byte[] data) {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.accessoryDataFrame(accessoryType, data);
+        sendFrameDirect(frame, "accessory_data_" + accessoryType);
+        log("accessory_data_sent", mapOf("type", accessoryType, "data_length", data != null ? data.length : 0));
+    }
+
+    // Request OTA Update Check
+    void requestOtaCheck(int updateType) {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.requestOtaCheckFrame(updateType);
+        sendFrameDirect(frame, "ota_check_" + updateType);
+        log("ota_check_requested", mapOf("update_type", updateType));
+    }
+
+    // OTA Update Control (start/pause/resume/cancel)
+    void otaControl(int updateType, int action) {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.otaControlFrame(updateType, action);
+        sendFrameDirect(frame, "ota_control_t" + updateType + "_a" + action);
+        log("ota_control_requested", mapOf("update_type", updateType, "action", action));
+    }
+
+    // Navigation Start
+    void startNavigation(String destination, float destLat, float destLon) {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.navigationStartFrame(destination, destLat, destLon);
+        sendFrameDirect(frame, "nav_start");
+        log("navigation_start_requested", mapOf("destination", destination != null ? destination : ""));
+    }
+
+    // Navigation Cancel
+    void cancelNavigation() {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.navigationCancelFrame();
+        sendFrameDirect(frame, "nav_cancel");
+        log("navigation_cancel_requested", mapOf());
+    }
+
+    // Service Reminder Acknowledge
+    void acknowledgeServiceReminder(int serviceType) {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.serviceReminderAckFrame(serviceType);
+        sendFrameDirect(frame, "service_ack_" + serviceType);
+        log("service_reminder_acknowledged", mapOf("service_type", serviceType));
+    }
+
+    // Set Units (Metric/Imperial)
+    void setUnits(boolean metric) {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.setUnitsFrame(metric);
+        sendFrameDirect(frame, "set_units_" + (metric ? "metric" : "imperial"));
+        log("units_changed", mapOf("metric", metric));
+    }
+
+    // Set Time/Date
+    void setTimeDate(long epochMs) {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.setTimeDateFrame(epochMs);
+        sendFrameDirect(frame, "set_time_date");
+        log("time_date_set", mapOf("epoch_ms", epochMs));
+    }
+
+    // Request Vehicle Info
+    void requestVehicleInfo() {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.requestVehicleInfoFrame();
+        sendFrameDirect(frame, "request_vehicle_info");
+        log("vehicle_info_requested", mapOf());
+    }
+
+    // Request Trip Summary
+    void requestTripSummary(int tripId) {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.requestTripSummaryFrame(tripId);
+        sendFrameDirect(frame, "request_trip_" + tripId);
+        log("trip_summary_requested", mapOf("trip_id", tripId));
+    }
+
+    // Helmet Control
+    void helmetControl(int action, int param) {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.helmetControlFrame(action, param);
+        sendFrameDirect(frame, "helmet_ctrl_a" + action + "_p" + param);
+        log("helmet_control_requested", mapOf("action", action, "param", param));
+    }
+
+    // Music Control
+    void musicControl(int action, int volume) {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.musicControlFrame(action, volume);
+        sendFrameDirect(frame, "music_ctrl_a" + action + "_v" + volume);
+        log("music_control_requested", mapOf("action", action, "volume", volume));
+    }
+
+    // Crash Alert Acknowledge
+    void acknowledgeCrashAlert(int alertId) {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.crashAlertAckFrame(alertId);
+        sendFrameDirect(frame, "crash_ack_" + alertId);
+        log("crash_alert_acknowledged", mapOf("alert_id", alertId));
+    }
+
+    // Emergency Contact Config
+    void setEmergencyContact(String name, String phone, int priority) {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.emergencyContactFrame(name, phone, priority);
+        sendFrameDirect(frame, "emergency_contact_p" + priority);
+        log("emergency_contact_set", mapOf("name", name != null ? name : "", "phone", phone != null ? phone : "", "priority", priority));
+    }
+
+    // DigiDoc Request
+    void requestDigiDoc(int docType) {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.digiDocRequestFrame(docType);
+        sendFrameDirect(frame, "digidoc_req_" + docType);
+        log("digidoc_requested", mapOf("doc_type", docType));
+    }
+
+    // Send Mobile Data Short
+    void sendMobileDataShort(String data) {
+        if (!connected || writeCharacteristic == null) return;
+        byte[] frame = BikeProtocol.mobileDataShortFrame(data);
+        sendFrameDirect(frame, "mobile_short");
+        log("mobile_data_short_sent", mapOf("data", data != null ? data : ""));
+    }
+
+    // ========== END NEW OUTGOING FRAMES ==========
+
+    // Called from NavNotificationListener to send navigation frames directly
+    void sendFrameDirect(byte[] frame, String label) {
+        if (!connected || writeCharacteristic == null) {
+            Log.w(TAG, "sendFrameDirect: not connected or no write characteristic");
+            return;
+        }
+        if (frame.length > negotiatedMtu - 3) {
+            Log.w(TAG, "sendFrameDirect: frame too large for MTU " + frame.length + " > " + (negotiatedMtu - 3));
+            return;
+        }
+        // Log the actual frame bytes being sent (for debugging navigation)
+        StringBuilder frameHex = new StringBuilder();
+        for (int i = 0; i < frame.length; i++) {
+            if (i > 0) frameHex.append(' ');
+            frameHex.append(String.format(Locale.US, "%02X", frame[i] & 0xFF));
+        }
+        Log.i(TAG, "TX " + label + " [" + frame.length + " bytes]: " + frameHex.toString());
+        writes.execute(() -> {
+            try {
+                sendAndWait(frame, label);
+            } catch (Exception e) {
+                Log.w(TAG, "sendFrameDirect failed: " + label, e);
+            }
+        });
     }
 
     void markAction(String action) {
@@ -650,25 +1212,133 @@ public final class BikeBleService extends Service {
                 case 16: return "absMilBlinkCodeRaw";
                 case 17: return "rideModeCode low nibble; whole byte vehicleModeRaw";
             }
-        } else if (frameId == 0x12) {
+        } else if (frameId == 0x12 || frameId == 0x14) {
+            // U399LoggedData frame (0x12 = SPEEDO_METER_3, 0x14 = DATA_SPEED_LOGGED)
+            // Payload bytes 2-18 (17 bytes) parsed by U399LoggedData.parse()
             switch (index) {
-                case 2: return "leanAngleRaw";
-                case 3: case 4: return "cruisingRangeRaw, scale unconfirmed";
-                case 5: return "wheelAngleOffsetRaw";
-                case 6: return "accelerationRaw";
-                case 7: return "torqueRaw";
-                case 8: case 9: return "Trip A distance, tenths of km";
-                case 10: return "Trip A time hours";
-                case 11: return "Trip A time minutes";
-                case 12: return "tripMileageRaw, scale unconfirmed";
-                case 13: case 14: return "tripFuelRaw, scale unconfirmed";
-                case 15: return "overspeedThreshold, km/h";
-                case 16: return "overspeedSettingRaw";
+                case 2: case 3: return "speed (uint16, 0.1 km/h)";
+                case 4: case 5: return "engineRPM (uint16)";
+                case 6: return "gearPosition (uint8)";
+                case 7: return "throttlePosition (uint8, %)";
+                case 8: case 9: return "odometer (uint16, 0.1 km, low 16 bits)";
+                case 10: case 11: return "tripMeter (uint16, 0.01 km)";
+                case 12: return "fuelLevel (uint8, %)";
+                case 13: return "batteryVoltage (uint8, 0.1V)";
+                case 14: return "engineTemperature (int8, °C)";
+                case 15: return "intakeAirTemperature (int8, °C)";
+                case 16: return "leanAngle (int8, 0.5°)";
+                case 17: return "wheelAngleOffset (int8, °)";
+                case 18: return "dataId (uint8)";
+                // Derived fields (not in raw frame): acceleration, avgSpeed, mileage, checksum
             }
+        } else if (frameId == 0x5F) {
+            // PerformanceMetrics frame
+            // Payload bytes 2-18 (17 bytes) parsed by PerformanceMetrics.parse()
+            switch (index) {
+                case 2: case 3: return "zeroToSixtySeconds (uint16, 0.01s)";
+                case 4: case 5: return "zeroToHundredSeconds (uint16, 0.01s)";
+                case 6: case 7: return "maxGForceLateral (uint16, 0.01G)";
+                case 8: case 9: return "maxGForceLongitudinal (uint16, 0.01G)";
+                case 10: case 11: return "maxAcceleration (uint16, 0.01 m/s²)";
+                case 12: case 13: return "maxDeceleration (uint16, 0.01 m/s²)";
+                case 14: return "maxLeanAngle (uint8, 0.5°)";
+                case 15: return "maxWheelieAngle (uint8, 0.5°)";
+                case 16: return "lapCount (uint8)";
+                case 17: case 18: return "bestLapTimeMs (uint16, seconds * 1000)";
+            }
+        } else if (frameId >= 0x50 && frameId <= 0x57) {
+            // TPMS frames
+            return "TPMS sensor data (front/rear pressure, temp, battery, MAC, status)";
+        } else if (frameId == 0x58) {
+            // Voice Assist status frame
+            return "Voice Assist status (active, listening, wakeWord, commandId, confidence)";
         } else if (frameId == 0x6B && index == 2) {
             return "music command: 2 Down, 3 Enter, 4 Back";
-        } else if (frameId == 0x5F) {
-            return "unmapped payload; retained as raw hex";
+        } else if (frameId == 0x59) {
+            // Crash Alert frame
+            switch (index) {
+                case 2: return "alertType (0=normal, 1=fall, 2=impact)";
+                case 3: return "severity (1-5)";
+                case 4: case 5: case 6: case 7: case 8: case 9: case 10: case 11: return "timestamp (uint64, epoch ms/1000)";
+                case 12: return "gForceX (int8, 0.1G)";
+                case 13: return "gForceY (int8, 0.1G)";
+                case 14: return "gForceZ (int8, 0.1G)";
+                case 15: return "leanAngle (int8, 0.5°)";
+                case 16: return "speedKph (uint8)";
+            }
+        } else if (frameId >= 0x5A && frameId <= 0x5D) {
+            // OTA Update status frames
+            switch (index) {
+                case 2: return "updateType (0=cluster, 1=ECU, 2=TPMS, 3=BCM)";
+                case 3: return "status (0=idle, 1=checking, 2=downloading, 3=installing, 4=complete, 5=failed)";
+                case 4: return "progressPercent (0-100)";
+                case 5: return "mandatory flag";
+                case 6: return "errorCode";
+            }
+        } else if (frameId == 0x5E) {
+            // Navigation TBT frame
+            switch (index) {
+                case 2: return "maneuverType (0=none, 1=left, 2=right, 3=straight, 4=uturn, 5=roundabout, 6=ramp)";
+                case 3: case 4: return "distanceMeters (uint16)";
+                case 5: case 6: return "timeSeconds (uint16)";
+                case 7: return "instructionType";
+            }
+        } else if (frameId == 0x60) {
+            // Service Reminder frame
+            switch (index) {
+                case 2: return "serviceType (0=oil, 1=general, 2=brake, 3=chain, 4=tire, 5=battery)";
+                case 3: case 4: return "dueKm (uint16)";
+                case 5: return "dueDays (uint8)";
+                case 6: case 7: case 8: return "lastServiceKm (uint24)";
+                case 9: case 10: case 11: case 12: case 13: case 14: return "lastServiceDate (uint48, epoch ms/1000)";
+            }
+        } else if (frameId == 0x61) {
+            // Trip Summary frame
+            switch (index) {
+                case 2: case 3: return "distanceKm (uint16, 0.01 km)";
+                case 4: case 5: case 6: return "durationSeconds (uint24)";
+                case 7: return "avgSpeedKph (uint8, 0.1 km/h)";
+                case 8: return "maxSpeedKph (uint8)";
+                case 9: return "avgMileageKmpl (uint8, 0.1 km/L)";
+                case 10: return "fuelUsedL (uint8, 0.01 L)";
+                case 11: return "rideMode (low nibble)";
+                case 12: return "avgLeanAngle (int8, 0.5°)";
+                case 13: return "maxLeanAngle (int8, 0.5°)";
+                case 14: return "hardBrakingEvents (uint8)";
+                case 15: return "hardAccelEvents (uint8)";
+            }
+        } else if (frameId == 0x62) {
+            // Helmet/Accessory status frame
+            switch (index) {
+                case 2: return "helmetType (0=none, 1=SmartXonnect, 2=Generic)";
+                case 3: return "batteryPercent (0-100)";
+                case 4: return "connected flag";
+                case 5: return "signalStrength (int8 RSSI)";
+                case 6: return "micActive flag";
+                case 7: return "speakerActive flag";
+                case 8: return "volumeLevel (0-100)";
+            }
+        } else if (frameId == 0x63) {
+            // Vehicle Info frame
+            switch (index) {
+                case 2: case 3: case 4: case 5: case 6: case 7: case 8: case 9: return "VIN (8 chars ASCII)";
+                case 10: case 11: case 12: case 13: return "modelName (4 chars ASCII)";
+                case 14: return "year";
+                case 15: return "engineType (0=ICE, 1=EV, 2=Hybrid)";
+                case 16: case 17: return "displacementCc (uint16)";
+            }
+        } else if (frameId == 0x64) {
+            // DigiDoc frame
+            switch (index) {
+                case 2: return "docType (0=RC, 1=Insurance, 2=PUC, 3=License)";
+                case 3: return "status (0=none, 1=valid, 2=expired, 3=expiring)";
+            }
+        } else if (frameId >= 0x65 && frameId <= 0x6F) {
+            // Command ACK frames
+            switch (index) {
+                case 7: return "ackForFrame (original frame ID)";
+                case 8: return "ackStatus (0=success, 1=busy, 2=invalid, 3=error)";
+            }
         }
         return "not currently mapped by the app";
     }
