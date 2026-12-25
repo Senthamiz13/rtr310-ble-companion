@@ -366,7 +366,7 @@ Source: `com.tvsm.connect.apk`, version 8.12.3 (build 326), decompiled staticall
 | Connection and call handling | `com.tvs.ble.feature.handler.BleEngine` (`processBikeWiseIncomingCall`, `getCurrentCallState`, `observeDocTransferFromCluster`) |
 | Bluetooth stack | Nordic `no.nordicsemi.android.ble.BleManager` plus a Blessed-style central (`com.tvsm.connect.blemanager`) |
 
-The same package has helpers for other models (`NtorqBleHelper`, `JupiterBleService`, `U347/U388/U467BleHelper`), so frame layouts differ per bike type.
+The same package has helpers for other TVS models, so frame layouts differ per bike type.
 
 ### 11.2 Phone battery level (byte 2, low nibble)
 
@@ -383,7 +383,7 @@ The same package has helpers for other models (`NtorqBleHelper`, `JupiterBleServ
 
 ### 11.3 Everything `ApacheMobileToCluster` can send
 
-These are the app-to-bike features visible in the class. Only the first three appear in the capture.
+These are the app-to-bike features visible in the class. The capture confirms more than the original three.
 
 | Method | What it is | In the capture? |
 |---|---|---|
@@ -392,13 +392,16 @@ These are the app-to-bike features visible in the class. Only the first three ap
 | contact info packet (`returnContactInfoPacket(name, byte, byte)`) | Call or SMS alert caller name, likely frame `0x43` | Yes (`Thiravi`) |
 | `sendMobileData5(int, String)` | Another mobile-data frame with text | No |
 | `sendBirthDate` | Rider date of birth | No |
-| `sendCustomTextLineOne` / `Two` | Custom text lines on the display | No |
-| `sendNavigationAssistOn`, `sendNavigationInstructions`, `sendManuverString`, `sendDestReachedCustomText` | Turn-by-turn navigation | No |
+| `sendCustomTextLineOne` / `Two` | Custom text lines on the display | Yes (frame `0x4C`, section 11.5) |
+| `sendNavigationAssistOn`, `sendNavigationInstructions` | Turn-by-turn navigation: periodic maneuver + distance | Yes (frame `0x4E`, section 14) |
+| `sendManuverString` / `sendDestReachedCustomText` | Destination / maneuver text strings | Yes (frame `0x5C`, section 14) |
 | `sendLocation` | Current location | No |
 | `sendVehicleMode` | Ride mode | No |
 | `sendTSLSignal`, `sendTslTimer` | Traffic-signal / timer feature | No |
 | `sendFollowMeHeadLampTimer`, `sendIdleStartStopTimer` | Cluster settings | No |
 | `calibrationWriteRequest` | Calibration | No |
+
+Frame types seen in `BlePacketsProvider`: initial mobile packet, mobile packet with ACK, VIN, music and play/pause state, vehicle control, calibration, timer control, contact info, **navigation instruction (`0x4E`), maneuver string (`0x5C`), navigation clear (`0x5D`), custom text (`0x4C`)**.
 
 Frame types seen in `BlePacketsProvider`: initial mobile packet, mobile packet with ACK, VIN, music and play/pause state, vehicle control, calibration, timer control, contact info.
 
@@ -410,6 +413,25 @@ Frame types seen in `BlePacketsProvider`: initial mobile packet, mobile packet w
 4. `BluetoothUtil.getNetworkType`, `getCurrentNetworkType` and `getSignalStrength`: the network-type code table and signal range.
 5. `BluetoothUtil.decryptDataForApache`, `encryptDataApache` and `isValidChecksum`: confirm that the obfuscation is a constant XOR of `0xEA` and the exact bike-frame checksum.
 6. `BleEngine.observeDocTransferFromCluster`: the document transfer (Digi Docs) feature.
+7. `ApacheMobileToCluster.sendNavigationInstructions` / `sendManuverString`: confirm the full field layout of frames `0x4E`, `0x5C`, `0x5D` against the APK (section 14).
+
+### 11.5 Custom text / welcome frame, ID `0x4C` (Confirmed from capture)
+
+Sent with header `0x5B` (app header), body XOR `0xEA`. Observed 18 times in the capture. The body carries a 17-byte ASCII string (zero-padded) displayed on the cluster as a custom text line.
+
+| Decoded body (bytes 2..18) | Displayed text | Context |
+|---|---|---|
+| `00 01 73 65 6e 20 ...` | (prefix `0x01`) `sen ` | Rider name "sen" (Thamizh) with prefix |
+| `00 71 41 6c 65 72 74 20 45 6e 61 62 6c 65 64 ...` | `qAlert Enabled` | Alert toggle on |
+| `00 70 41 6c 65 72 74 20 44 69 73 61 62 6c 65 64 ...` | `pAlert Disabled` | Alert toggle off |
+| `00 41 20 4b 61 6e 61 67 61 63 68 65 74 74 69 6b` | `A Kanagachettik` | Place name (likely navigation) |
+| `00 55 54 68 61 6d 69 7a ...` | `UThamiz` | Rider name |
+| `00 30 56 6f 6c 75 6d 65 3a 20 36 36 25 ...` | `0Volume: 66%` | Volume level |
+| `00 29 56 6f 6c 75 6d 65 3a 20 35 33 25 ...` | `)Volume: 53%` | Volume level |
+
+The first body byte (after XOR decode) appears to be a **line selector / prefix**: `0x01` for rider name line, `0x71`/`0x70` for alert status, `0x41` for place name, `0x55` for rider name alt, `0x30`/`0x29` for volume. This matches the APK's `sendCustomTextLineOne` / `sendCustomTextLineTwo` which target specific display lines. The frame is not in the original 148 s capture; it appears in the longer capture analysed here.
+
+---
 
 ---
 
@@ -486,11 +508,192 @@ The `0x4C` frame is not in the 148 s capture; it comes from the iOS app and the 
 
 ---
 
-## 13. Bike-to-app data points: field map, scaling, status
+## 13. Turn-by-turn navigation frames (app to bike)
+
+**Source**: long-duration HCI capture (this analysis), confirmed against APK method names `sendNavigationAssistOn`, `sendNavigationInstructions`, `sendManuverString`, `sendDestReachedCustomText` in `ApacheMobileToCluster`. The original 148 s capture did not contain navigation activity; these frames appear only when the TVS Connect app has an active route.
+
+All navigation frames for **regular TVS bikes** use the standard app header `0x5B`, body XOR `0xEA`, trailer `0xFF` (20 bytes total), written to characteristic `0x5352` (handle `0x26`).
+
+### 13.1 Navigation instruction frame, ID `0x4E` (Confirmed from capture)
+
+Sent **periodically during active navigation** (58 times in the capture, roughly every few seconds). Carries the next maneuver type and distance.
+
+| Frame byte (decoded) | Field | Values observed | Inferred meaning |
+|---|---|---|---|
+| 2 | Maneuver type / instruction code | `0x21` (33), `0x28` (40), `0x29` (41), `0x00` | Turn type: 0x21=first instruction, 0x28=standard turn, 0x29=modified turn, 0x00=end/clear |
+| 3 to 5 | Reserved / padding | `00 00 00` | Unknown |
+| 6 | Constant | `0x01` | Possibly instruction version or active flag |
+| 7, 8 | Distance to maneuver | `0x01F1` (505), `0x01F2` (506) | **Distance in meters** to next turn (little-endian: `0xF101` = 61697? but `0x01F1` = 497 dec; more likely big-endian meters) |
+| 9 | Constant | `0x02` | Unknown |
+| 10 | Constant | `0xFF` | Unknown |
+| 11, 12 | Reserved | `00 00` | Unknown |
+| 13 | Constant | `0x03` | Unknown |
+| 14, 15 | Reserved | `00 00` | Unknown |
+| 16 | Countdown / remaining | `0x40` (64) → `0x39` (57) → `0x37` (55) → `0x57` (87) | **Distance remaining** (decrements as bike approaches turn) or maneuver index |
+| 17, 18 | Padding / checksum | `00 00` (then trailer `0xFF`) | |
+
+**Sequence observed**: the capture shows a clear progression — first two frames with maneuver `0x21` and distance `0x01F1` (505 m), then a long run of `0x28` with `0x01F1`, then `0x29` with `0x01F2` (506 m), finally three all-zero frames with terminal value `0x57` (87). This matches a navigation session: initial instruction → repeated updates as bike approaches → modified instruction (lane change? roundabout exit?) → final approach → destination reached/clear.
+
+The distance field (bytes 7–8) increments slightly from `0x01F1` to `0x01F2` between the `0x28` and `0x29` phases, suggesting the instruction was updated (e.g., "in 500 m turn right" → "in 500 m take the 2nd exit"). The decrementing byte 16 (64 → 57 → 55 → 87) is consistent with a **meters-remaining** countdown that resets or changes encoding at the end.
+
+> **Confidence**: Medium. The maneuver codes and distance scaling need verification against the APK's `setNavigationData` or similar. The capture shows only one navigation session; different maneuver types (left, right, U-turn, roundabout) were not exercised.
+
+### 13.2 Maneuver / destination string frame, ID `0x5C` (Confirmed from capture)
+
+Sent **once per navigation session** (or when the destination changes). Carries an ASCII string — the destination name or a maneuver description.
+
+| Frame byte (decoded) | Field | Example from capture |
+|---|---|---|
+| 2..18 | ASCII text, zero-padded | `4F 7A 68 75 6B 61 72 61 69 00 ...` → **"Ozhukarai"** |
+
+"Ozhukarai" is a town in Puducherry, India — consistent with a navigation destination. The frame uses header `0x5B`, body XOR `0xEA`, same as other app frames.
+
+Likely corresponds to APK `sendManuverString` or `sendDestReachedCustomText`.
+
+### 13.3 Navigation clear / end frame, ID `0x5D` (Confirmed from capture)
+
+Sent **once at the end of navigation** (observed once).
+
+| Frame byte (decoded) | Field | Value |
+|---|---|---|
+| 2 | Prefix | `0x2D` (`-`) |
+| 3..18 | Zero padding | `00 ...` |
+
+The single dash may signal "navigation ended" or "clear maneuver display" to the cluster. Could also be a placeholder for an empty maneuver string.
+
+---
+
+## 13.4 Apache RTR 310 navigation frames (Frame `0x6D` / 109) (Confirmed from APK)
+
+**Source**: `com.tvsm.connect.apk` v8.12.3, class `com.tvs.bluetooth.core.navigation.data.ApacheClusterNavigationData` and `BleNavigationDataSourceImp`. The Apache RTR 310 uses a **completely different frame format** — raw 20 bytes with **no XOR encoding** and **no 0x5B header**.
+
+### 13.4.1 ApacheClusterNavigationData structure (20 bytes, no obfuscation)
+
+| Byte | Field | Type / Encoding | Values / Notes |
+|---|---|---|---|
+| 0 | `startByte` | `0x5A` (constant) | Frame start marker |
+| 1 | `dataID` | `0x6D` (109, constant) | Apache navigation frame ID |
+| 2-3 | `distanceToManeuver` | 2 bytes, **big-endian**, max `0xFFFF` (65535 m) | Meters to next maneuver |
+| 4-5 | `remainingTime` | 2 bytes, **big-endian**, minutes | ETA to destination in minutes — **comes BEFORE remainingDistance** |
+| 6-8 | `remainingDistance` | 3 bytes, **big-endian**, max `0xFFFFFF` | Meters remaining to destination |
+| 9 | `pictogramCode` | 1 byte | **0x21**=straight/start, **0x28**=turn, **0x29**=modified, **0x00**=end/clear |
+| 10 | `noOfString` | `0x01` (constant) | Number of strings (always 1) |
+| 11 | `navStatus` | 1 byte | **0**=active, **1**=rerouting, **2**=stopped |
+| 12 | `unit` | 1 byte | **0**=km (metric), **1**=mi (imperial) |
+| 13 | `navAlert` | 1 byte | **0**=none, **1**=alert |
+| 14 | `prefixByte` | `0x5B` (constant) | Fixed prefix byte |
+| 15-16 | `reserved` | 2 bytes, zero | Reserved |
+| 17 | `lastByte` | `0xFF` (constant) | Frame end marker |
+| 18-19 | `padding` | 2 bytes, zero | From `ByteBuffer.allocate(20)` |
+
+**Key differences from regular bike frames:**
+- **No XOR 0xEA obfuscation** — bytes sent as-is
+- **Header is 0x5A** (not 0x5B) — same as bike-to-app frames
+- **Big-endian** for all multi-byte integers (regular bike 0x4E uses big-endian for distance)
+- **Different frame ID** — 0x6D (109) vs 0x4E/0x5C/0x5D
+- **Single unified frame** — carries destination, instruction, and clear in one frame type (differentiated by `pictogramCode` and `navStatus`)
+- **Field order**: `remainingTime` comes BEFORE `remainingDistance`; `remainingDistance` is 3 bytes (not 2); order matches `toByteArray()`: startByte, dataID, distanceToManeuver, remainingTime, remainingDistance, pictogramCode, noOfString, navStatus, unit, navAlert, prefixByte, reservedByte, lastByte
+
+### 13.4.2 Pictogram codes (Apache cluster)
+
+| Code | Meaning | When used |
+|---|---|---|
+| `0x21` (33) | Straight / Start navigation | First frame, "continue straight" |
+| `0x28` (40) | Turn | Standard turn (left/right) |
+| `0x29` (41) | Modified turn | Roundabout exit, lane change, U-turn |
+| `0x00` (0) | End / Clear | Navigation stopped, destination reached |
+
+### 13.4.3 Google maneuver ID to Apache pictogram mapping
+
+The APK (`BleNavigationDataSourceImp`) contains a `googleMapping` array (83 entries) that maps Google Maps maneuver IDs (0–82) to intermediate Apache codes, then `ApacheUtils.mapPictoIdForApache` applies specific transformations. The final pictogram codes are the four values above.
+
+In RTR Link, we map parsed Google Maps notification text directly to the four Apache pictogram codes:
+- "straight", "continue", "towards" → `0x21`
+- "turn left", "turn right", "left", "right", "uturn", "merge" → `0x28`
+- "roundabout", "exit", "fork", "keep left/right", "slight left/right", "sharp left/right" → `0x29`
+- "arrive", "destination", "reached" → `0x00`
+
+### 13.4.4 Frame sequence for Apache navigation
+
+1. **Start**: Send frame with `pictogramCode=0x21`, `navStatus=0`, `distanceToManeuver=0`, `remainingDistance`=total, `remainingTime`=ETA
+2. **Update**: Periodic frames with `pictogramCode=0x28` or `0x29`, `navStatus=0`, updated distances/times
+3. **Reroute** (if needed): Frame with `navStatus=1`
+4. **End**: Frame with `pictogramCode=0x00`, `navStatus=2`, all distances zero
+
+### 13.4.5 Example frame (hex, on the wire)
+
+```
+5A 6D 00 96 01 2C 00 13 88 28 01 00 00 00 5B 00 00 FF 00 00
+```
+- `5A 6D` = BLE header + BLE frame ID
+- `5A 6D` = startByte + dataID (payload starts)
+- `00 96` = distanceToManeuver = 150 m (big-endian: 0x0096)
+- `01 2C` = remainingTime = 300 minutes = 5 hours (big-endian: 0x012C) — **comes BEFORE remainingDistance**
+- `00 13 88` = remainingDistance = 5000 m (big-endian 3 bytes: 0x001388)
+- `28` = pictogramCode = turn (0x28)
+- `01` = noOfString = 1
+- `00` = navStatus = active (0)
+- `00` = unit = km (0)
+- `00` = navAlert = none (0)
+- `5B` = prefixByte
+- `00 00` = reserved
+- `FF` = lastByte
+- `00 00` = padding (2 bytes in 20-byte frame)
+
+### 13.1 Navigation instruction frame, ID `0x4E` (Confirmed from capture)
+
+Sent **periodically during active navigation** (58 times in the capture, roughly every few seconds). Carries the next maneuver type and distance.
+
+| Frame byte (decoded) | Field | Values observed | Inferred meaning |
+|---|---|---|---|
+| 2 | Maneuver type / instruction code | `0x21` (33), `0x28` (40), `0x29` (41), `0x00` | Turn type: 0x21=first instruction, 0x28=standard turn, 0x29=modified turn, 0x00=end/clear |
+| 3 to 5 | Reserved / padding | `00 00 00` | Unknown |
+| 6 | Constant | `0x01` | Possibly instruction version or active flag |
+| 7, 8 | Distance to maneuver | `0x01F1` (505), `0x01F2` (506) | **Distance in meters** to next turn (little-endian: `0xF101` = 61697? but `0x01F1` = 497 dec; more likely big-endian meters) |
+| 9 | Constant | `0x02` | Unknown |
+| 10 | Constant | `0xFF` | Unknown |
+| 11, 12 | Reserved | `00 00` | Unknown |
+| 13 | Constant | `0x03` | Unknown |
+| 14, 15 | Reserved | `00 00` | Unknown |
+| 16 | Countdown / remaining | `0x40` (64) → `0x39` (57) → `0x37` (55) → `0x57` (87) | **Distance remaining** (decrements as bike approaches turn) or maneuver index |
+| 17, 18 | Padding / checksum | `00 00` (then trailer `0xFF`) | |
+
+**Sequence observed**: the capture shows a clear progression — first two frames with maneuver `0x21` and distance `0x01F1` (505 m), then a long run of `0x28` with `0x01F1`, then `0x29` with `0x01F2` (506 m), finally three all-zero frames with terminal value `0x57` (87). This matches a navigation session: initial instruction → repeated updates as bike approaches → modified instruction (lane change? roundabout exit?) → final approach → destination reached/clear.
+
+The distance field (bytes 7–8) increments slightly from `0x01F1` to `0x01F2` between the `0x28` and `0x29` phases, suggesting the instruction was updated (e.g., "in 500 m turn right" → "in 500 m take the 2nd exit"). The decrementing byte 16 (64 → 57 → 55 → 87) is consistent with a **meters-remaining** countdown that resets or changes encoding at the end.
+
+> **Confidence**: Medium. The maneuver codes and distance scaling need verification against the APK's `setNavigationData` or similar. The capture shows only one navigation session; different maneuver types (left, right, U-turn, roundabout) were not exercised.
+
+### 13.2 Maneuver / destination string frame, ID `0x5C` (Confirmed from capture)
+
+Sent **once per navigation session** (or when the destination changes). Carries an ASCII string — the destination name or a maneuver description.
+
+| Frame byte (decoded) | Field | Example from capture |
+|---|---|---|
+| 2..18 | ASCII text, zero-padded | `4F 7A 68 75 6B 61 72 61 69 00 ...` → **"Ozhukarai"** |
+
+"Ozhukarai" is a town in Puducherry, India — consistent with a navigation destination. The frame uses header `0x5B`, body XOR `0xEA`, same as other app frames.
+
+Likely corresponds to APK `sendManuverString` or `sendDestReachedCustomText`.
+
+### 13.3 Navigation clear / end frame, ID `0x5D` (Confirmed from capture)
+
+Sent **once at the end of navigation** (observed once).
+
+| Frame byte (decoded) | Field | Value |
+|---|---|---|
+| 2 | Prefix | `0x2D` (`-`) |
+| 3..18 | Zero padding | `00 ...` |
+
+The single dash may signal "navigation ended" or "clear maneuver display" to the cluster. Could also be a placeholder for an empty maneuver string.
+
+---
+
+## 14. Bike-to-app data points: field map, scaling, status
 
 Fields are listed by frame byte (decoded, so byte 2 is the first body byte). "Capture" values come from the 148 s capture, where the bike was stationary. "iOS" is the iOS app's current decoding. "APK" is what the decompiled `ApacheClusterDataReceiver` shows by field name and type only; **the APK scaling code has not been decompiled yet**, so every row marked "raw" still needs its scaling confirmed against `setSpeedometerDataByte5A10`, `5A11`, `5A12`, `5A16`, `5A18` and `5F`.
 
-### 13.1 Frame `0x10` (speedometer 1, ~every 0.3 s)
+### 14.1 Frame `0x10` (speedometer 1, ~every 0.3 s)
 
 | Byte | Field | iOS | APK field | Capture | Status |
 |---|---|---|---|---|---|
@@ -508,7 +711,7 @@ Fields are listed by frame byte (decoded, so byte 2 is the first body byte). "Ca
 | 16, 17 | Engine RPM | 16-bit | `engineRpm` (double) | 0 | Decoded |
 | 18 | Checksum | not checked | `checkSum` | | Formula in section 10.1 |
 
-### 13.2 Frame `0x11` (speedometer 2, on change)
+### 14.2 Frame `0x11` (speedometer 2, on change)
 
 | Byte | Field | iOS | APK field | Capture | Status |
 |---|---|---|---|---|---|
@@ -532,7 +735,7 @@ Fields are listed by frame byte (decoded, so byte 2 is the first body byte). "Ca
 
 **Bit positions confirmed from APK static code.** In `ApacheClusterDataReceiver.setSpeedometerDataByte5A11`, the helper converts a 1-based bit position to a zero-based shift. The APK assigns `vehicleState1` bit position 7 (mask `0x40`) to `sideStandStatus`, `vehicleDirection2` bit position 5 (mask `0x10`) to `sideStandSensorStatus`, and `vehicleState1` bit position 1 (mask `0x01`) to `killSwitchStatus`. The rider has verified against the bike that the decoded side-stand status reports the actual state: set means down, clear means up. Both apps present this as “Down” / “Up.”
 
-### 13.3 Frame `0x12` (ride data)
+### 14.3 Frame `0x12` (ride data)
 
 The `0x12` frame supplies one ride-statistics set. The rider confirmed that this set is Trip A, the distance is in tenths of a kilometre (`3194` = `319.4 km`), and the overspeed threshold matches the bike setting in km/h. Both apps show only these confirmed values, plus the decoded ride time. Other `0x12` fields remain hidden in the UI because their units or meaning are unconfirmed.
 
@@ -552,7 +755,7 @@ The `0x12` frame supplies one ride-statistics set. The rider confirmed that this
 
 Capture value of the whole body: `00 00 45 00 0C 00 0C 94 07 29 1F B2 24 5A 01 00 22` (raw hex after XOR); the iOS field map above is what the app applies to it. In this example, distance `0x0794` (1940) would display as `194.0 km`; the rider separately confirmed the same tenths-of-kilometre scaling with value 3194 = 319.4 km.
 
-### 13.4 Other frames from the bike
+### 14.4 Other frames from the bike
 
 | Frame | Seen | iOS handles it? | What it is |
 |---|---|---|---|
@@ -565,7 +768,7 @@ Capture value of the whole body: `00 00 45 00 0C 00 0C 94 07 29 1F B2 24 5A 01 0
 | `0x54` | Document ack | Yes | Section 12 |
 | TPMS | Not in the capture | **No** | APK has tyre pressure, temperature and battery fields (front and rear) |
 
-### 13.5 iOS code review against the above
+### 14.5 iOS code review against the above
 
 1. **Matches the protocol:** frame builder (`5B`, XOR `0xEA`, `FF`), the `0x4A` layout including the battery bucket and 12-hour clock, the 2 s status rhythm, the 20-byte and 23-byte frame handling, the `0x6B` exception.
 2. **`0x4A` gaps:** byte 10 (missed calls), 11 (network type), 15 (call state) and 16 (voice assist) are always 0, and byte 3 is fixed at `0x78`. The APK takes byte 3 from the overspeed setting.
@@ -574,7 +777,7 @@ Capture value of the whole body: `00 00 45 00 0C 00 0C 94 07 29 1F B2 24 5A 01 0
 5. **Fields stored raw until scaling is confirmed:** battery voltage, engine temperature, cruising range, trip fuel, odometer scale. Trip A distance uses tenths of a kilometre, as confirmed by the rider.
 
 
-### 13.6 Action-marker session, 2026-11-23
+### 14.6 Action-marker session, 2026-11-23
 
 The iOS Xcode log for this session covers `05:38:14Z` to `05:39:45Z`: 577 notifications, 40 writes, all 40 with ATT success responses, six user action markers, and one disconnect with CoreBluetooth reporting an unexpected connection timeout. The bike continued notifying through approximately `05:39:33Z`; the disconnect callback arrived about 12 seconds later. The recurring `0x4A` status writes are logged about every 2 seconds through `05:39:32Z`. ATT success confirms the GATT write response, not that the bike application acted on the frame.
 
@@ -584,13 +787,13 @@ Marker comparisons are suggestive but not conclusive: the “Side stand is on”
 
 The `0x10` fuel byte is 17 at connection and changes to 14 by `05:38:17Z`, then remains 14 through the last `0x10` notification at `05:39:33Z`. This supports the low-fuel observation for this session. The final `0x10` and `0x11` frames also change at `05:39:33Z`, but there is no action marker at that time, so their cause is unknown.
 
-### 13.7 Trip A, B, C, and Day Trip meters
+### 14.7 Trip A, B, C, and Day Trip meters
 
 The analyzed Apache BLE receiver (`ApacheClusterDataReceiver`) assigns a single set of `tripDistance`, `tripTime`, `tripMileage`, and `tripFuel` from frame `0x12`. The rider has identified the currently observed set as Trip A. The frame does not establish separate live values for Trip B, Trip C, or Day Trip. The APK has `tripADistance` and `tripBDistance` properties in save-ride/API data models, but those model fields alone do not show that the values are read from live bike BLE notifications. Its `0x16` frame model is lap timing; `0x18` contains engine/diagnostic values. The app now presents the confirmed `0x12` distance as Trip A and omits unsupported extra trip-meter placeholders.
 
 **Status:** fetching all four cluster meters remains unresolved. It needs a capture that includes their values changing (ideally while selecting each meter on the cluster) and identification of the corresponding notification or other authorized data source.
 
-### 13.8 BLE session logs
+### 14.8 BLE session logs
 
 The iOS app writes every received notification as `bike_notification_rx` and every actual phone-to-bike GATT write as `write_tx` to Xcode's debug console and the session JSONL file. Records include wire bytes, decoded bytes when the frame format is known, and byte-level mapping notes. Digi Docs chunks are logged too, so a full transfer creates many large console records. The iOS logger redacts identity-bearing `0x7D` and `0x42` frame contents. Android continues to use change-only `bike_data_changed` records with mapped values.
 

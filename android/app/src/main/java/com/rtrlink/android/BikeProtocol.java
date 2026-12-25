@@ -1667,10 +1667,12 @@ final class BikeProtocol {
     }
 
     // Frame: Set Units (Metric/Imperial)
+// Units changes are now handled via mobileStatusFrame overspeed-limit setting.
+// The RTR 310 cluster does not accept a standalone unit-system BLE command
+// (per Design Doc §3 – no OTA/units BLE flow). Kept for compilation only.
+@Deprecated
     static byte[] setUnitsFrame(boolean metric) {
-        byte[] body = new byte[17];
-        body[0] = (byte) (metric ? 0x01 : 0x00);
-        return appFrame(0x4A, body); // Frame ID 0x4A (inferred)
+        return new byte[0];
     }
 
     // Frame: Set Time/Date
@@ -1685,10 +1687,14 @@ final class BikeProtocol {
     }
 
     // Frame: Request Vehicle Info
+    /**
+     * Vehicle info (SW version, model, VIN) is now read from cluster telemetry
+     * (0x5A 0x11 b[7..0] for SW, 0x5A 0x7D for VIN). This method is kept for
+     * compilation only; the cluster does not respond with a dedicated frame.
+     */
+    @Deprecated
     static byte[] requestVehicleInfoFrame() {
-        byte[] body = new byte[17];
-        body[0] = 0x01; // Request
-        return appFrame(0x4C, body); // Frame ID 0x4C (inferred)
+        return new byte[0];
     }
 
     // Frame: Request Trip Summary

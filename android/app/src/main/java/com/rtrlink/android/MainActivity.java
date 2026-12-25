@@ -306,7 +306,7 @@ public final class MainActivity extends androidx.appcompat.app.AppCompatActivity
         addBrandCard();
         addConnectionCard();
         addTelemetryGrid();
-        addNavigationPanel();
+
         addTpmsPanel();
         addPerformancePanel();
         addVoiceAssistPanel();
@@ -318,9 +318,9 @@ public final class MainActivity extends androidx.appcompat.app.AppCompatActivity
         addTripSummaryPanel();
         addHelmetPanel();
         addAdditionalTelemetry();
-        addRiderActionCards();
+          addNavigationPanel();
         addDigiDocsLink();
-    }
+  }
 
     private void buildDocsPage() {
         LinearLayout top = row();
@@ -835,112 +835,60 @@ public final class MainActivity extends androidx.appcompat.app.AppCompatActivity
     }
 
     private void addAdditionalTelemetry() {
-        addSectionLabel("CONFIRMED BIKE DATA");
-        String[][] confirmed = {
-                {"confirmedTripDistance", "Trip A", "km", "road"},
-                {"confirmedTripTime", "Trip time", "", "timer"},
-                {"confirmedOverspeed", "Overspeed limit", "km/h", "speedometer"}
+        // Combined additional bike data tiles from frames 0x10/0x11/0x12
+        // (only unique fields not in RIDE OVERVIEW to avoid duplicates)
+        // Fields: batteryVoltage, vehicleDirection, leanAngle, cruisingRange, tripMeter, acceleration,
+        //         engineTemperature, mileage, torque, serviceReminder, intakeAirTemp, wheelAngleOffset,
+        //         plus all remaining protocol fields from 0x10/0x11/0x12/0x16/0x18/0x5F
+        String[][] additionalTelemetry = {
+                {"batteryVoltage", "Battery voltage", "V", "battery"}, {"vehicleDirection", "Vehicle dir", "", "navigation"},
+                {"leanAngle", "Lean angle", "\u00b0", "lean"}, {"cruisingRange", "Range", "km", "route"},
+                {"tripMeter", "Trip meter", "km", "road"}, {"acceleration", "Acceleration", "m/s\u00b2", "bolt"},
+                {"engineTemperature", "Engine temp", "\u00b0C", "engine"}, {"mileage", "Mileage", "km/l", "fuel"},
+                {"torque", "Torque", "Nm", "bolt"}, {"serviceReminder", "Service reminder", "", "service"},
+                {"intakeAirTemp", "Intake air temp", "\u00b0C", "engine"}, {"wheelAngleOffset", "Wheel angle", "\u00b0", "lean"},
+                // Additional from 0x10 primary telemetry (not in Ride Overview)
+                {"highBeam", "High beam", "", "light"}, {"lowBeam", "Low beam", "", "light"},
+                // Additional from 0x11 vehicle state
+                {"engineTemperatureC", "Engine temp (raw)", "\u00b0C", "engine"}, {"intakeAirTemperature", "Intake air", "\u00b0C", "engine"},
+                {"ignitionOn", "Ignition on", "", "status"}, {"fuelPumpActive", "Fuel pump", "", "engine"}, {"fanRunning", "Fan running", "", "engine"},
+                {"absActive", "ABS active", "", "safety"},
+                // Additional from 0x12 lean/range/trip
+                {"tripFMeterKm", "Trip f. meter", "km", "road"}, {"cruisingRangeRaw", "Range raw", "km", "route"},
+                {"wheelAngleOffsetRaw", "Wheel offset", "\u00b0", "lean"}, {"accelerationRaw", "Accel raw", "m/s\u00b2", "bolt"},
+                {"torqueRaw", "Torque raw", "Nm", "bolt"}, {"rideDistanceRaw", "Ride dist", "km", "odometer"},
+                {"rideTimeHoursRaw", "Ride hrs", "hrs", "time"}, {"rideTimeMinutesRaw", "Ride min", "min", "time"},
+                // Additional from 0x16 lap timer
+                {"lapTime", "Lap time", "mm:ss", "lap"}, {"lapNumber", "Lap number", "", "lap"},
+                {"bestLapTime", "Best lap", "mm:ss", "lap"}, {"bestLapNumber", "Best lap #", "", "lap"},
+                {"lapTrigger", "Lap trigger", "", "lap"},
+                // Additional from 0x18 extended engine telemetry
+                {"engineLoad", "Engine load", "%", "engine"}, {"barometricPressure", "Barom pressure", "kPa", "engine"},
+                {"manifoldAirPressure", "MAP", "kPa", "engine"}, {"fuelInjectionTime", "Fuel inj", "ms", "engine"},
+                // TPMS from 0x5F (key tyre pressure/temperature fields)
+                {"tpFrontPressure", "Front tyre", "psi", "tpmm"}, {"tpRearPressure", "Rear tyre", "psi", "tpmm"},
+                {"tpFrontTemp", "Front temp", "\u00b0C", "tpmm"}, {"tpRearTemp", "Rear temp", "\u00b0C", "tpmm"},
+                // Switch/status from 0x11
+                {"clutchSwitchStatus", "Clutch switch", "", "status"}, {"breakSwitchStatus", "Brake switch", "", "status"},
+                {"electricStartSwitchStatus", "Start switch", "", "status"}, {"killSwitchStatus", "Kill switch", "", "status"},
+                {"sideStandSensorStatus", "Side stand sensor", "", "status"},
+                // MIL/telltales
+                {"telltaleMIL", "MIL", "", "diagnostics"}, {"telltaleABS", "ABS telltale", "", "diagnostics"},
+                {"telltaleTC", "TC telltale", "", "diagnostics"}, {"telltaleLowFuel", "Low fuel telltale", "", "fuel"},
+                {"telltaleHighBeam", "High beam telltale", "", "light"}, {"telltaleTurnSignal", "Turn signal telltale", "", "indicators"},
+                {"telltaleNeutral", "Neutral telltale", "", "status"}
         };
-        for (int i = 0; i < confirmed.length; i += 2) {
+        for (int i = 0; i < additionalTelemetry.length; i += 2) {
             LinearLayout tileRow = row();
-            addTelemetryTile(tileRow, confirmed[i]);
-            if (i + 1 < confirmed.length) addTelemetryTile(tileRow, confirmed[i + 1]);
+            addTelemetryTile(tileRow, additionalTelemetry[i]);
+            if (i + 1 < additionalTelemetry.length) addTelemetryTile(tileRow, additionalTelemetry[i + 1]);
             else tileRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
             params.bottomMargin = dp(12);
             content.addView(tileRow, params);
         }
-
-        LinearLayout accordion = card();
-        LinearLayout header = row();
-        TextView title = text("Other bike data & log notes", 15, Color.WHITE, true);
-        header.addView(title, new LinearLayout.LayoutParams(0, dp(42), 1));
-        TextView chevron = text("⌄", 20, ORANGE, true);
-        header.addView(chevron, new LinearLayout.LayoutParams(dp(30), dp(42)));
-        accordion.addView(header);
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setVisibility(View.GONE);
-        addGap(body, 6);
-        body.addView(text("Raw and provisional fields are shown for investigation. A label may be known while its unit or meaning is not.", 12, Color.LTGRAY, false));
-        addRawDataSection(body, "0x10 · Additional ride fields", new String[][] {
-                {"Mileage (raw)", "mileageRaw", "raw"},
-                {"Switch status / location tag (same byte)", "switchStatusRaw", "hex"},
-                {"Average mileage (raw)", "averageMileageRaw", "raw"},
-                {"Trip-F meter (raw)", "tripFMeterRaw", "raw"},
-                {"Checksum", "", "Known frame checksum; not exposed as telemetry"}
-        });
-        addRawDataSection(body, "0x11 · Vehicle state and diagnostics", new String[][] {
-                {"Side-stand sensor bit", "sideStandSensorStatus", "bool"},
-                {"Vehicle direction byte", "vehicleDirectionRaw", "hex"},
-                {"Vehicle state 1", "vehicleState1Raw", "hex"},
-                {"Service reminder", "serviceReminderRaw", "hex"},
-                {"Vehicle state 2 / battery field (same byte)", "vehicleState2Raw", "hex"},
-                {"Software version field", "softwareVersionRaw", "hex"},
-                {"MIL blink code", "milBlinkCodeRaw", "hex"},
-                {"Vehicle model", "vehicleModelRaw", "hex"},
-                {"Vehicle diagnostics", "vehicleDiagnosticsRaw", "hex"},
-                {"Reserved byte", "reserve3Raw", "hex"},
-                {"Engine temperature / tell-tale / reserved (same byte)", "engineTemperatureRaw", "hex"},
-                {"Screen matrix", "screenMatrixRaw", "hex"},
-                {"Vehicle state 3", "vehicleState3Raw", "hex"},
-                {"ABS MIL blink code", "absMilBlinkCodeRaw", "hex"},
-                {"Full ride-mode byte (low nibble is mode)", "vehicleModeRaw", "hex"},
-                {"Checksum", "", "Known frame checksum; not exposed as telemetry"}
-        });
-        addRawDataSection(body, "0x12 · Additional ride statistics", new String[][] {
-                {"Lean angle (raw)", "leanAngleRaw", "raw"},
-                {"Cruising range (raw)", "cruisingRangeRaw", "raw"},
-                {"Wheel-angle offset (raw)", "wheelAngleOffsetRaw", "raw"},
-                {"Acceleration (raw)", "accelerationRaw", "raw"},
-                {"Torque (raw)", "torqueRaw", "raw"},
-                {"Ride mileage (raw)", "rideMileageRaw", "raw"},
-                {"Ride fuel (raw)", "rideFuelRaw", "raw"},
-                {"Overspeed setting (raw)", "overspeedSettingRaw", "raw"},
-                {"Reserved byte", "", "00 observed; meaning unassigned"},
-                {"Checksum", "", "Known frame checksum; not exposed as telemetry"}
-        });
-        addRawDataSection(body, "0x5F · Unmapped payload", new String[][] {
-                {"Payload hex", "unknown5FPayloadHex", "raw"},
-                {"Meaning", "", "Unknown; compare with marked actions in the BLE log"},
-                {"0x6B · D-pad events", "", "Commands 2/3/4 map to Down/Enter/Back; event values are in the BLE log"},
-                {"0x7D / 0x42 identity frames", "", "Contents are redacted in logs; not decoded here"}
-        });
-        addActionMarkerCard(body);
-        accordion.addView(body);
-        header.setOnClickListener(v -> {
-            boolean expanded = body.getVisibility() != View.VISIBLE;
-            body.setVisibility(expanded ? View.VISIBLE : View.GONE);
-            chevron.setText(expanded ? "⌃" : "⌄");
-        });
-        LinearLayout.LayoutParams accordionParams = new LinearLayout.LayoutParams(-1, -2);
-        accordionParams.bottomMargin = dp(12);
-        content.addView(accordion, accordionParams);
     }
 
-    private void addRawDataSection(LinearLayout parent, String title, String[][] rows) {
-        TextView heading = text(title, 14, Color.WHITE, true);
-        LinearLayout.LayoutParams headingParams = new LinearLayout.LayoutParams(-1, -2);
-        headingParams.topMargin = dp(14);
-        headingParams.bottomMargin = dp(4);
-        parent.addView(heading, headingParams);
-        for (String[] spec : rows) {
-            LinearLayout line = row();
-            line.setPadding(0, dp(4), 0, dp(4));
-            TextView label = text(spec[0], 12, Color.LTGRAY, false);
-            TextView value = text("—", 12, Color.GRAY, false);
-            label.setMinHeight(dp(38));
-            value.setMinHeight(dp(38));
-            value.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-            line.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
-            line.addView(value, new LinearLayout.LayoutParams(dp(150), -2));
-            parent.addView(line);
-            if (!spec[1].isEmpty()) rawDataValues.put(spec[1], value);
-            else value.setText(spec[2]);
-        }
-    }
-
-    // Navigation panel showing interpreted Google Maps data before sending to bike
     private void addNavigationPanel() {
         if (bike == null) return;
 
@@ -1975,7 +1923,70 @@ public final class MainActivity extends androidx.appcompat.app.AppCompatActivity
                 if (values.containsKey(key)) value = Boolean.parseBoolean(value) ? "Active" : "Inactive";
             }
             if (unit != null && !unit.isEmpty() && !value.equals("—")) value += " " + unit;
-            item.getValue().setText(value);
+                        // Additional telemetry key mappings (additionalTelemetry UI keys → BikeProtocol keys)
+            if (key.equals("leanAngle") && values.containsKey(key)) value = values.get("leanAngleRaw");
+            else if (key.equals("cruisingRange") && values.containsKey(key)) value = values.get("cruisingRangeRaw");
+            else if (key.equals("acceleration") && values.containsKey(key)) value = values.get("accelerationRaw");
+            else if (key.equals("torque") && values.containsKey(key)) value = values.get("torqueRaw");
+            else if (key.equals("engineTemperature") && values.containsKey(key)) value = values.get("engineTemperatureC");
+            else if (key.equals("mileage") && values.containsKey(key)) value = values.get("mileage");
+            else if (key.equals("serviceReminder") && values.containsKey(key)) value = values.get("serviceReminderKm");
+            else if (key.equals("tripMeter") && values.containsKey(key)) value = values.get("tripFMeterKm");
+            else if (key.equals("intakeAirTemperature") && values.containsKey(key)) value = values.get("intakeAirTemperature");
+            else if (key.equals("wheelAngleOffset") && values.containsKey(key)) value = values.get("wheelAngleOffsetRaw");
+            else if (key.equals("highBeam") && values.containsKey(key)) value = values.get("highBeam");
+            else if (key.equals("lowBeam") && values.containsKey(key)) value = values.get("lowBeam");
+            else if (key.equals("switchStatusRaw") && values.containsKey(key)) value = values.get("switchStatusRaw");
+            else if (key.equals("vehicleDirection") && values.containsKey(key)) value = values.get("vehicleDirectionRaw");
+            else if (key.equals("engineTemperatureC") && values.containsKey(key)) value = values.get("engineTemperatureC");
+            else if (key.equals("intakeAirTemperature") && values.containsKey(key)) value = values.get("intakeAirTemperature");
+            else if (key.equals("serviceReminderKm") && values.containsKey(key)) value = values.get("serviceReminderKm");
+            else if (key.equals("gear") && values.containsKey(key)) value = values.get("gear");
+            else if (key.equals("engineRunning") && values.containsKey(key)) value = values.get("engineRunning");
+            else if (key.equals("ignitionOn") && values.containsKey(key)) value = values.get("ignitionOn");
+            else if (key.equals("fuelPumpActive") && values.containsKey(key)) value = values.get("fuelPumpActive");
+            else if (key.equals("fanRunning") && values.containsKey(key)) value = values.get("fanRunning");
+            else if (key.equals("absActive") && values.containsKey(key)) value = values.get("absActive");
+            else if (key.equals("tripFMeterKm") && values.containsKey(key)) value = values.get("tripFMeterKm");
+            else if (key.equals("cruisingRangeRaw") && values.containsKey(key)) value = values.get("cruisingRangeRaw");
+            else if (key.equals("wheelAngleOffsetRaw") && values.containsKey(key)) value = values.get("wheelAngleOffsetRaw");
+            else if (key.equals("accelerationRaw") && values.containsKey(key)) value = values.get("accelerationRaw");
+            else if (key.equals("torqueRaw") && values.containsKey(key)) value = values.get("torqueRaw");
+            else if (key.equals("rideDistanceRaw") && values.containsKey(key)) value = values.get("rideDistanceRaw");
+            else if (key.equals("rideTimeHoursRaw") && values.containsKey(key)) value = values.get("rideTimeHoursRaw");
+            else if (key.equals("rideTimeMinutesRaw") && values.containsKey(key)) value = values.get("rideTimeMinutesRaw");
+            else if (key.equals("lapTime") && values.containsKey(key)) value = values.get("lapTime");
+            else if (key.equals("lapNumber") && values.containsKey(key)) value = values.get("lapNumber");
+            else if (key.equals("bestLapTime") && values.containsKey(key)) value = values.get("bestLapTime");
+            else if (key.equals("bestLapNumber") && values.containsKey(key)) value = values.get("bestLapNumber");
+            else if (key.equals("lapTrigger") && values.containsKey(key)) value = values.get("lapTrigger");
+            else if (key.equals("engineLoad") && values.containsKey(key)) value = values.get("engineLoad");
+            else if (key.equals("barometricPressure") && values.containsKey(key)) value = values.get("barometricPressure");
+            else if (key.equals("manifoldAirPressure") && values.containsKey(key)) value = values.get("manifoldAirPressure");
+            else if (key.equals("fuelInjectionTime") && values.containsKey(key)) value = values.get("fuelInjectionTime");
+            else if (key.equals("tpFrontPressure") && values.containsKey(key)) value = values.get("tpFrontPressure");
+            else if (key.equals("tpRearPressure") && values.containsKey(key)) value = values.get("tpRearPressure");
+            else if (key.equals("tpFrontTemp") && values.containsKey(key)) value = values.get("tpFrontTemp");
+            else if (key.equals("tpRearTemp") && values.containsKey(key)) value = values.get("tpRearTemp");
+            else if (key.equals("clutchSwitchStatus") && values.containsKey(key)) value = values.get("clutchSwitchStatus");
+            else if (key.equals("breakSwitchStatus") && values.containsKey(key)) value = values.get("breakSwitchStatus");
+            else if (key.equals("electricStartSwitchStatus") && values.containsKey(key)) value = values.get("electricStartSwitchStatus");
+            else if (key.equals("killSwitchStatus") && values.containsKey(key)) value = values.get("killSwitchStatus");
+            else if (key.equals("sideStandSensorStatus") && values.containsKey(key)) value = values.get("sideStandSensorStatus");
+            else if (key.equals("telltaleMIL") && values.containsKey(key)) value = values.get("telltaleMIL");
+            else if (key.equals("telltaleABS") && values.containsKey(key)) value = values.get("telltaleABS");
+            else if (key.equals("telltaleTC") && values.containsKey(key)) value = values.get("telltaleTC");
+            else if (key.equals("telltaleLowFuel") && values.containsKey(key)) value = values.get("telltaleLowFuel");
+            else if (key.equals("telltaleHighBeam") && values.containsKey(key)) value = values.get("telltaleHighBeam");
+            else if (key.equals("telltaleTurnSignal") && values.containsKey(key)) value = values.get("telltaleTurnSignal");
+            else if (key.equals("telltaleNeutral") && values.containsKey(key)) value = values.get("telltaleNeutral");
+            else if (key.equals("batteryVoltage") && values.containsKey(key)) value = values.get("batteryVoltage");
+            else if (key.equals("instantMileage") && values.containsKey(key)) value = values.get("instantMileageKmpl");
+            else if (key.equals("topSpeedKph") && values.containsKey(key)) value = values.get("topSpeedKph");
+            else if (key.equals("averageSpeedKph") && values.containsKey(key)) value = values.get("averageSpeedKph");
+            else if (key.equals("fuelPercent") && values.containsKey(key)) value = values.get("fuelPercent");
+            else if (key.equals("odometerKm") && values.containsKey(key)) value = values.get("odometerKm");
+            else if (key.equals("topSpeedKph") && values.containsKey(key)) value = values.get("topSpeedKph");item.getValue().setText(value);
         }
         for (Map.Entry<String, TextView> item : rawDataValues.entrySet()) {
             String key = item.getKey();

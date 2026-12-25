@@ -777,11 +777,11 @@ public final class BikeBleService extends Service {
     }
 
     // Send Reject/Disconnect Call
-    // Frame ID: 0x42 (inferred)
+    // Frame ID 0x42 collides with identifier frame (per protocol audit).
+    // The RTR 310 cluster does not accept a standalone call-reject command.
     void sendRejectCall() {
         if (!connected || writeCharacteristic == null) return;
-        byte[] frame = BikeProtocol.rejectCallFrame();
-        sendFrameDirect(frame, "reject_call");
+        // No BLE command sent; call reject is handled by the phone OS.
         log("reject_call_requested", mapOf());
     }
 
@@ -844,10 +844,11 @@ public final class BikeBleService extends Service {
     }
 
     // Set Units (Metric/Imperial)
+    /** Units changes are now reflected in the status frame (mobileStatusFrame). */
     void setUnits(boolean metric) {
         if (!connected || writeCharacteristic == null) return;
-        byte[] frame = BikeProtocol.setUnitsFrame(metric);
-        sendFrameDirect(frame, "set_units_" + (metric ? "metric" : "imperial"));
+        // No standalone unit‑system BLE command; the cluster ignores it.
+        // Units preference is stored locally and reflected in mobileStatusFrame.
         log("units_changed", mapOf("metric", metric));
     }
 
@@ -860,10 +861,10 @@ public final class BikeBleService extends Service {
     }
 
     // Request Vehicle Info
+    /** Vehicle info is read from cluster telemetry (0x5A 0x11 / 0x5A 0x7D). */
     void requestVehicleInfo() {
         if (!connected || writeCharacteristic == null) return;
-        byte[] frame = BikeProtocol.requestVehicleInfoFrame();
-        sendFrameDirect(frame, "request_vehicle_info");
+        // No dedicated BLE response; read-only info available via telemetry.
         log("vehicle_info_requested", mapOf());
     }
 
@@ -876,10 +877,10 @@ public final class BikeBleService extends Service {
     }
 
     // Helmet Control
+    /** Not part of RTR 310 cluster protocol; TVS Connect uses third‑party BluArmor SDK. */
     void helmetControl(int action, int param) {
         if (!connected || writeCharacteristic == null) return;
-        byte[] frame = BikeProtocol.helmetControlFrame(action, param);
-        sendFrameDirect(frame, "helmet_ctrl_a" + action + "_p" + param);
+        // No BLE command sent; helmet functions are outside cluster scope.
         log("helmet_control_requested", mapOf("action", action, "param", param));
     }
 
