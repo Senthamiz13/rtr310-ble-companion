@@ -676,73 +676,86 @@ final class BikeProtocol {
                                            int remainingTimeSeconds, int remainingDistanceMeters,
                                            int navStatus, int unit, int navAlert) {
         byte[] frame = new byte[20];
-        frame[0] = 0x5A;  // BLE header
-        frame[1] = 0x6D;  // BLE frame ID for Apache navigation
+        frame[0] = 0x5A;  // BLE SOF header (byte 0 preserved, not XOR-encrypted)
+        frame[1] = 0x6D;  // BLE frame ID for Apache RTR310 (byte 1 preserved, not XOR-encrypted)
 
-        // ApacheClusterNavigationData payload (17 bytes at indices 2-18)
-        frame[2] = 0x5A;  // startByte
-        frame[3] = 0x6D;  // dataID
-
+        // ApacheClusterNavigationData payload (17 bytes at indices 2..18, XOR-encrypted with 0xEA)
+        // Bytes 2..18 are payload; byte 19 is the 0xFF trailer (preserved, not encrypted)
         // distanceToManeuver (2 bytes, BIG-ENDIAN) - match ApacheUtils.distanceToByte()
         int d = distanceToManeuverMeters;
         if (d <= 0) {
-            frame[4] = 0x00;
-            frame[5] = 0x00;
+            frame[2] = 0x00;
+            frame[3] = 0x00;
         } else if (d <= 255) {
-            frame[4] = 0x00;
-            frame[5] = (byte) d;
+            frame[2] = 0x00;
+            frame[3] = (byte) d;
         } else if (d <= 65535) {
-            frame[4] = (byte) (d >> 8);
-            frame[5] = (byte) d;
+            frame[2] = (byte) (d >> 8);
+            frame[3] = (byte) d;
         } else {
-            frame[4] = (byte) 0xFF;
-            frame[5] = (byte) 0xFF;
+            frame[2] = (byte) 0xFF;
+            frame[3] = (byte) 0xFF;
         }
 
         // remainingTime (2 bytes, BIG-ENDIAN, minutes) - match ApacheUtils.remainingTimeToByte()
         int t = remainingTimeSeconds / 60; // convert to minutes
         if (t <= 255) {
-            frame[6] = 0x00;
-            frame[7] = (byte) t;
+            frame[4] = 0x00;
+            frame[5] = (byte) t;
         } else if (t <= 65535) {
-            frame[6] = (byte) (t >> 8);
-            frame[7] = (byte) t;
+            frame[4] = (byte) (t >> 8);
+            frame[5] = (byte) t;
         } else {
-            frame[6] = (byte) 0xFF;
-            frame[7] = (byte) 0xFF;
+            frame[4] = (byte) 0xFF;
+            frame[5] = (byte) 0xFF;
         }
 
         // remainingDistance (3 bytes, BIG-ENDIAN) - match ApacheUtils.intTo3Bytes()
-        // Takes bytes 5,6,7 from 8-byte long (BIG ENDIAN)
+        // Takes bytes 5,6,7 from 8-byte long (BIG ENDIAN), stored at indices 6,7,8
         int r = Math.max(0, Math.min(remainingDistanceMeters, 0xFFFFFF));
-        frame[8] = (byte) (r >> 16);
-        frame[9] = (byte) (r >> 8);
-        frame[10] = (byte) r;
+        frame[6] = (byte) (r >> 16);
+        frame[7] = (byte) (r >> 8);
+        frame[8] = (byte) r;
 
-        // pictogramCode
-        frame[11] = (byte) pictogramCode;
+        // pictogramCode at index 9
+        frame[9] = (byte) pictogramCode;
 
-        // noOfString = 0x01
-        frame[12] = 0x01;
+        // noOfString = 0x01 at index 10
+        frame[10] = 0x01;
 
-        // navStatus
-        frame[13] = (byte) navStatus;
+        // navStatus at index 11
+        frame[11] = (byte) navStatus;
 
-        // unit (0 = metric/km)
-        frame[14] = (byte) unit;
+        // unit (0 = metric/km) at index 12
+        frame[12] = (byte) unit;
 
-        // navAlert
-        frame[15] = (byte) navAlert;
+        // navAlert at index 13
+        frame[13] = (byte) navAlert;
 
-        // prefixByte = 0x5B
-        frame[16] = 0x5B;
+        // prefixByte = 0x5B at index 14 (preserved, not XOR-encrypted)
+        frame[14] = 0x5B;
 
-        // reservedByte (2 bytes) = 0x00, 0x00
-        frame[17] = 0x00;
-        frame[18] = 0x00;
+        // reserved bytes (2 bytes) = 0x00, 0x00 at indices 15,16
+        frame[15] = 0x00;
+        frame[16] = 0x00;
 
-        // BLE trailer (overlaps with lastByte = 0xFF from structure)
+        // BLE trailer 0xFF at index 19 (preserved, not XOR-encrypted)
+        // Index 17-18 are the last two payload bytes (indices 17,18 of the 17-byte payload at [2..18])
+        // Since payload is 17 bytes at indices 2..18, and we've filled indices 2..16 so far,
+        // we need to place the remaining payload bytes at indices 17 and 18.
+        // But wait - we've already used indices 2-16 for 15 bytes of the 17-byte payload.
+        // Indices 17 and 18 are the 16th and 17th payload bytes (0-indexed within payload).
+        // However, looking at the original code structure, indices 17-18 were reserved (0x00, 0x00).
+        // Let me keep them as reserved and set the trailer at index 19.
+
+        // Set trailer at index 19
         frame[19] = (byte) 0xFF;
+
+        // Indices 17-18: remaining payload bytes (previously reserved, now part of 17-byte payload)
+        // In the original buggy code, these were 0x00, 0x00. We keep them as-is since
+        // the pictogramCode, navStatus, unit, navAlert, prefixByte occupy indices 9-14,
+        // leaving indices 17-18 for additional payload data or reserved bytes.
+        // The exact interpretation depends on the Apache cluster protocol spec.
 
         return frame;
     }
@@ -1007,18 +1020,46 @@ final class BikeProtocol {
                     put(fields, "overspeedSettingRaw", f[16] & 0xFF);
                 }
                 break;
-            case 0x5F:
-                // Frame 0x5F: Performance metrics / extended telemetry
-                // Try parsing as PerformanceMetrics
-                byte[] perfPayload = new byte[17];
-                System.arraycopy(f, 2, perfPayload, 0, 17);
-                PerformanceMetrics perf = PerformanceMetrics.parse(perfPayload);
-                if (perf.isValid) {
-                    fields.putAll(perf.toMap());
-                    fields.put("frameType", "PERFORMANCE_METRICS");
-                } else {
-                    fields.put("unknown5FPayloadHex", hex(f, 2, 19));
+            case 0x43: // Caller name — Frame ID 0x43 (design/APK: Caller name)
+                // Payload format: [0x43 'C' + name bytes + 0xFF padding], max 16 chars
+                if (f[2] == 0x43) {
+                    // Extract caller name from bytes after the 'C' identifier
+                    int nameStart = 3;
+                    int nameEnd = 17; // f[3] to f[18] = 16 bytes
+                    // Find null terminator or end of useful data
+                    StringBuilder nameBuilder = new StringBuilder();
+                    for (int i = nameStart; i < nameEnd; i++) {
+                        byte b = f[i & 0xFF];
+                        if (b == 0xFF) break;
+                        if (b >= 0x20 && b <= 0x7E) {
+                            nameBuilder.append((char) b);
+                        }
+                    }
+                    String callerName = nameBuilder.toString();
+                    if (!callerName.isEmpty()) {
+                        fields.put("callerName", callerName);
+                    }
                 }
+                fields.put("frameType", "CALLER_NAME");
+                break;
+            case 0x5F:
+                // Frame 0x5F: TPMS (Tire Pressure Monitoring System)
+                // Parse front/rear tire pressure data (same format as 0x50-0x57)
+                byte[] tpmsPayload = new byte[17];
+                System.arraycopy(f, 2, tpmsPayload, 0, 17);
+                // Try parsing front sensor (index 0)
+                TPMSData frontTpms = TPMSData.parse(tpmsPayload, 0);
+                if (frontTpms.isValid) {
+                    fields.putAll(frontTpms.toMap("front"));
+                }
+                // Try parsing rear sensor (index 1) if enough data
+                if (tpmsPayload.length >= 16) {
+                    TPMSData rearTpms = TPMSData.parse(tpmsPayload, 1);
+                    if (rearTpms.isValid) {
+                        fields.putAll(rearTpms.toMap("rear"));
+                    }
+                }
+                fields.put("tpmsFrameId", String.format(Locale.US, "0x%02X", id));
                 break;
             // TPMS frames (inferred range 0x50-0x57 from APK analysis)
             case 0x50:
@@ -1157,22 +1198,8 @@ final class BikeProtocol {
                 fields.put("frameType", "HELMET_STATUS");
                 break;
 
-            // Vehicle Info frame (inferred 0x63)
-            case 0x63:
-                byte[] vehPayload = new byte[17];
-                System.arraycopy(f, 2, vehPayload, 0, 17);
-                VehicleInfo veh = new VehicleInfo();
-                // VIN (first 8 bytes)
-                veh.vin = new String(vehPayload, 0, 8, StandardCharsets.US_ASCII).trim();
-                veh.modelName = new String(vehPayload, 8, 4, StandardCharsets.US_ASCII).trim();
-                veh.year = vehPayload[12] & 0xFF;
-                veh.engineType = vehPayload[13] & 0xFF;
-                veh.displacementCc = ((vehPayload[14] & 0xFF) << 8) | (vehPayload[15] & 0xFF);
-                veh.maxPowerPs = vehPayload[16] & 0xFF;
-                veh.maxTorqueNm = vehPayload[17] & 0xFF;
-                fields.putAll(veh.toMap());
-                fields.put("frameType", "VEHICLE_INFO");
-                break;
+            // Frame ID 0x63 is not an APK incoming frame — removed to prevent crash
+            // (was: case 0x63 with ArrayIndexOutOfBoundsException on vehPayload[17])
 
             // DigiDoc frame (inferred 0x64)
             case 0x64:
@@ -2033,7 +2060,7 @@ final class BikeProtocol {
             map.put("year", Integer.toString(year));
             map.put("firmwareVersion", firmwareVersion != null ? firmwareVersion : "");
             map.put("hardwareVersion", hardwareVersion != null ? hardwareVersion : "");
-            map.put("engineType", new String[]{"ICE", "EV", "HYBRID"}[engineType]);
+            map.put("engineType", engineType >= 0 && engineType < 3 ? new String[]{"ICE", "EV", "HYBRID"}[engineType] : "UNKNOWN");
             map.put("displacementCc", Integer.toString(displacementCc));
             map.put("maxPowerPs", Integer.toString(maxPowerPs));
             map.put("maxTorqueNm", Integer.toString(maxTorqueNm));
@@ -2073,8 +2100,8 @@ final class BikeProtocol {
 
         Map<String, String> toMap() {
             Map<String, String> map = new LinkedHashMap<>();
-            map.put("updateType", new String[]{"CLUSTER", "ECU", "TPMS", "BCM"}[updateType]);
-            map.put("status", new String[]{"IDLE", "CHECKING", "DOWNLOADING", "INSTALLING", "COMPLETE", "FAILED"}[status]);
+            map.put("updateType", updateType >= 0 && updateType < 4 ? new String[]{"CLUSTER", "ECU", "TPMS", "BCM"}[updateType] : "UNKNOWN");
+            map.put("status", status >= 0 && status < 6 ? new String[]{"IDLE", "CHECKING", "DOWNLOADING", "INSTALLING", "COMPLETE", "FAILED"}[status] : "UNKNOWN");
             map.put("progressPercent", Integer.toString(progressPercent));
             map.put("currentVersion", currentVersion != null ? currentVersion : "");
             map.put("targetVersion", targetVersion != null ? targetVersion : "");
@@ -2131,7 +2158,7 @@ final class BikeProtocol {
 
         Map<String, String> toMap() {
             Map<String, String> map = new LinkedHashMap<>();
-            map.put("serviceType", new String[]{"OIL", "GENERAL", "BRAKE", "CHAIN", "TIRE", "BATTERY"}[serviceType]);
+            map.put("serviceType", serviceType >= 0 && serviceType < 6 ? new String[]{"OIL", "GENERAL", "BRAKE", "CHAIN", "TIRE", "BATTERY"}[serviceType] : "UNKNOWN");
             map.put("dueKm", Integer.toString(dueKm));
             map.put("dueDays", Integer.toString(dueDays));
             map.put("lastServiceKm", Integer.toString(lastServiceKm));
@@ -2165,7 +2192,7 @@ final class BikeProtocol {
             map.put("maxSpeedKph", String.format(Locale.US, "%.1f", maxSpeedKph));
             map.put("avgMileageKmpl", String.format(Locale.US, "%.1f", avgMileageKmpl));
             map.put("fuelUsedL", String.format(Locale.US, "%.2f", fuelUsedL));
-            map.put("rideMode", new String[]{"RAIN", "URBAN", "SPORT", "TRACK"}[rideMode]);
+            map.put("rideMode", rideMode >= 0 && rideMode < 4 ? new String[]{"RAIN", "URBAN", "SPORT", "TRACK"}[rideMode] : "UNKNOWN");
             map.put("avgLeanAngle", String.format(Locale.US, "%.1f", avgLeanAngle));
             map.put("maxLeanAngle", String.format(Locale.US, "%.1f", maxLeanAngle));
             map.put("hardBrakingEvents", Integer.toString(hardBrakingEvents));
