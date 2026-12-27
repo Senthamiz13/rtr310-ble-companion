@@ -11,7 +11,7 @@ You need:
 ## 1. Get the code
 
 ```sh
-git clone https://github.com/Senthamiz13/rtr310-ble-companion.git
+git clone https://github.com/unbolted-in/rtr310-ble-companion.git
 cd rtr310-ble-companion
 cp ios/Config/Local.xcconfig.example ios/Config/Local.xcconfig
 open ios/TVSBike.xcodeproj

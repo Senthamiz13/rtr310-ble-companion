@@ -2,7 +2,7 @@
 
 ## Report a problem privately
 
-Use **Security → Report a vulnerability** on the [GitHub repository](https://github.com/Senthamiz13/rtr310-ble-companion/security). If that button is missing, open an issue that says only that you have a security report, with no details, and wait for a private contact.
+Use **Security → Report a vulnerability** on the [GitHub repository](https://github.com/unbolted-in/rtr310-ble-companion/security). If that button is missing, open an issue that says only that you have a security report, with no details, and wait for a private contact.
 
 Please report privately anything that could:
 

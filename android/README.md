@@ -2,7 +2,7 @@
 
 Native Android companion app for Apache RTR riders. This is an independent fan project and is not affiliated with or supported by TVS Motor Company.
 
-The current BLE implementation is based on the Apache RTR 310. We welcome requests for other TVS models and other motorcycle brands through the [bike support request form](https://github.com/Senthamiz13/rtr310-ble-companion/issues/new?template=bike_support_request.yml). Requests help us prioritize research but do not imply compatibility or a delivery date.
+The current BLE implementation is based on the Apache RTR 310. We welcome requests for other TVS models and other motorcycle brands through the [bike support request form](https://github.com/unbolted-in/rtr310-ble-companion/issues/new?template=bike_support_request.yml). Requests help us prioritize research but do not imply compatibility or a delivery date.
 
 **Install:** follow [the Android guide](../docs/install_android.md). For an ELM327 adapter, follow [the ELM327 guide](../docs/elm327.md).
 

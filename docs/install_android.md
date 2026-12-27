@@ -5,7 +5,7 @@ You need an Android phone with Android 8.0 or later, and a computer with [Androi
 ## 1. Get the code
 
 ```sh
-git clone https://github.com/Senthamiz13/rtr310-ble-companion.git
+git clone https://github.com/unbolted-in/rtr310-ble-companion.git
 ```
 
 ## 2. Prepare the phone

@@ -66,7 +66,7 @@ tests/     Offline checks for the Python tools
 
 ## Help and contributing
 
-[Report a bug](https://github.com/Senthamiz13/rtr310-ble-companion/issues/new?template=bug_report.yml), [request a feature](https://github.com/Senthamiz13/rtr310-ble-companion/issues/new?template=feature_request.yml) or [ask for another bike](https://github.com/Senthamiz13/rtr310-ble-companion/issues/new?template=bike_support_request.yml). Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request, and [SECURITY.md](SECURITY.md) to report a security problem privately.
+[Report a bug](https://github.com/unbolted-in/rtr310-ble-companion/issues/new?template=bug_report.yml), [request a feature](https://github.com/unbolted-in/rtr310-ble-companion/issues/new?template=feature_request.yml) or [ask for another bike](https://github.com/unbolted-in/rtr310-ble-companion/issues/new?template=bike_support_request.yml). Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request, and [SECURITY.md](SECURITY.md) to report a security problem privately.
 
 Never post API keys, chassis numbers, phone numbers, locations or document images.
 
