@@ -49,3 +49,16 @@ android/app/release/
 # Private, large, or device-specific artifacts (kept locally)
 /local_data/*
 !/local_data/README.md
+
+# iOS signing details (copy Local.xcconfig.example)
+/ios/Config/Local.xcconfig
+
+# Bluetooth captures and tool logs
+*.cfa
+*.jsonl
+/logs/
+
+# Unpacked official app, signing keys and local assistant settings. Never commit these.
+/apk_analysis/
+/keys/
+/.claude/

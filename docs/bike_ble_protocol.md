@@ -421,11 +421,11 @@ Sent with header `0x5B` (app header), body XOR `0xEA`. Observed 18 times in the 
 
 | Decoded body (bytes 2..18) | Displayed text | Context |
 |---|---|---|
-| `00 01 73 65 6e 20 ...` | (prefix `0x01`) `sen ` | Rider name "sen" (Thamizh) with prefix |
+| `00 01 72 69 64 65 72 20 ...` | (prefix `0x01`) `rider ` | Rider name with prefix (example text) |
 | `00 71 41 6c 65 72 74 20 45 6e 61 62 6c 65 64 ...` | `qAlert Enabled` | Alert toggle on |
 | `00 70 41 6c 65 72 74 20 44 69 73 61 62 6c 65 64 ...` | `pAlert Disabled` | Alert toggle off |
-| `00 41 20 4b 61 6e 61 67 61 63 68 65 74 74 69 6b` | `A Kanagachettik` | Place name (likely navigation) |
-| `00 55 54 68 61 6d 69 7a ...` | `UThamiz` | Rider name |
+| `00 41 20 45 78 61 6d 70 6c 65 20 52 6f 61 64 ...` | `A Example Road` | Place name, likely navigation (example text) |
+| `00 55 52 69 64 65 72 ...` | `URider` | Rider name (example text) |
 | `00 30 56 6f 6c 75 6d 65 3a 20 36 36 25 ...` | `0Volume: 66%` | Volume level |
 | `00 29 56 6f 6c 75 6d 65 3a 20 35 33 25 ...` | `)Volume: 53%` | Volume level |
 
@@ -544,9 +544,9 @@ Sent **once per navigation session** (or when the destination changes). Carries 
 
 | Frame byte (decoded) | Field | Example from capture |
 |---|---|---|
-| 2..18 | ASCII text, zero-padded | `4F 7A 68 75 6B 61 72 61 69 00 ...` → **"Ozhukarai"** |
+| 2..18 | ASCII text, zero-padded | `45 78 61 6D 70 6C 65 20 54 6F 77 6E 00 ...` → **"Example Town"** (the captured place is replaced) |
 
-"Ozhukarai" is a town in Puducherry, India — consistent with a navigation destination. The frame uses header `0x5B`, body XOR `0xEA`, same as other app frames.
+The captured text was a town name, which fits a navigation destination. The frame uses header `0x5B`, body XOR `0xEA`, same as other app frames.
 
 Likely corresponds to APK `sendManuverString` or `sendDestReachedCustomText`.
 
@@ -595,6 +595,8 @@ The single dash may signal "navigation ended" or "clear maneuver display" to the
 - **Field order**: `remainingTime` comes BEFORE `remainingDistance`; `remainingDistance` is 3 bytes (not 2); order matches `toByteArray()`: startByte, dataID, distanceToManeuver, remainingTime, remainingDistance, pictogramCode, noOfString, navStatus, unit, navAlert, prefixByte, reservedByte, lastByte
 
 ### 13.4.2 Pictogram codes (Apache cluster)
+
+> **Replaced.** Sections 13.4.2 to 13.4.5 came from reading the APK and do not match the RTR 310's display. Use [`cluster_arrow_mapping.md`](cluster_arrow_mapping.md), which was checked on the bike.
 
 | Code | Meaning | When used |
 |---|---|---|
@@ -670,9 +672,9 @@ Sent **once per navigation session** (or when the destination changes). Carries 
 
 | Frame byte (decoded) | Field | Example from capture |
 |---|---|---|
-| 2..18 | ASCII text, zero-padded | `4F 7A 68 75 6B 61 72 61 69 00 ...` → **"Ozhukarai"** |
+| 2..18 | ASCII text, zero-padded | `45 78 61 6D 70 6C 65 20 54 6F 77 6E 00 ...` → **"Example Town"** (the captured place is replaced) |
 
-"Ozhukarai" is a town in Puducherry, India — consistent with a navigation destination. The frame uses header `0x5B`, body XOR `0xEA`, same as other app frames.
+The captured text was a town name, which fits a navigation destination. The frame uses header `0x5B`, body XOR `0xEA`, same as other app frames.
 
 Likely corresponds to APK `sendManuverString` or `sendDestReachedCustomText`.
 

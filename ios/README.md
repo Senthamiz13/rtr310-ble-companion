@@ -1,19 +1,18 @@
 # RTR Link iOS app
 
-Native SwiftUI/Core Bluetooth starter app for the Apache RTR 310 BLE protocol.
+Native SwiftUI/Core Bluetooth app for the Apache RTR 310 BLE protocol.
 
 ## Current scope
 
-- Automatically scans for the TVS service when Bluetooth is ready, reconnects to the configured bike, and lets the rider choose a bike in Settings.
-- Connects to the known TVS custom GATT service and subscribes to its telemetry characteristic.
-- Decodes primary `0x10` / `0x11` telemetry plus additional `0x10`, `0x11`, and `0x12` fields from the APK's field map. Fields with unconfirmed scaling or bit polarity are labeled as raw values.
-- Retains the decoded `0x5F` payload for analysis; its field layout is not known yet.
-- Displays the Apache riding mode parsed from byte 17's low nibble in frame `0x11`: Urban, Rain, Tour (Sport), Rally (Track), and Supermoto. Codes 9–12 are also mapped to their 0–3 aliases.
-- Includes a local Digi Docs photo library with naming, deletion, a 5:3 landscape crop editor, bike document slot selection, and BLE upload with progress and bike acknowledgements.
-- Sends the observed rider-name and phone-status frames, with the phone-status update paced by incoming bike notifications for background resilience.
-- Stores the selected bike and rider name on the iPhone. Settings can scan and select a bike; once telemetry notifications are active, the app sends the configured rider name in the observed personalized welcome `0x4C` frame.
-- Uses Core Bluetooth state restoration and the `bluetooth-central` background mode to restore scanning/connections and reconnect to the bike.
-- Keeps diagnostic logs in Xcode’s console and a local session file; the app UI shows telemetry without the debug log panel.
+- Finds and reconnects to the bike, also in the background, and shows live data on a dashboard you can customise.
+- Sends the rider name, welcome text and phone status to the bike.
+- Navigation with Google's Navigation SDK. Turn arrows, distance and arrival time go to the bike's display.
+- Alerts by voice or sound, crash detection with a countdown, SOS, last parked and pre-ride check.
+- Engine data and fault codes over a Bluetooth LE ELM327.
+- Digi Docs: crop, save and send documents to the bike.
+- Music actions on the bike's D-pad.
+
+Not on iPhone yet: service history, warranty, mileage calculator, tyre history and weather. iOS does not give apps the caller's name, SMS or other apps' notifications. The iPhone can share its own notifications with a paired device through the bike's entry in Bluetooth settings (**Share System Notifications**), but whether the bike shows them has not been confirmed.
 
 ### Background behavior on iPhone
 
@@ -21,11 +20,7 @@ Launch the app once and allow Bluetooth access. After that, the app can reconnec
 
 ## Open and run
 
-1. Open `TVSBike.xcodeproj` in Xcode.
-2. Select the `TVSBike` scheme and an iPhone destination.
-3. Set a unique bundle identifier and select your Apple development team under **Signing & Capabilities**.
-4. Install on a physical iPhone, allow Bluetooth access, and keep the bike nearby with ignition on. The app searches and connects automatically; use **Scan** to retry or select a device manually.
-5. Open Settings to choose the bike and enter the rider name. If the bike requests pairing, complete the system pairing prompt. The app will then discover the service and subscribe to telemetry.
+Follow [the iPhone guide](../docs/install_ios.md). Navigation also needs [a Google API key](../docs/google_api_key.md), and engine data needs [a Bluetooth LE ELM327](../docs/elm327.md).
 
 BLE hardware behavior cannot be tested in the iOS simulator; use a physical iPhone to verify pairing, background reconnection, and telemetry.
 
@@ -47,4 +42,4 @@ Choose a photo, crop and position it, save it, connect to the bike, choose a slo
 
 Frames are 20 bytes. For Apache telemetry, bytes 2–18 are XORed with `0xEA`; header, frame ID, and `0xFF` trailer are left unchanged. The bike's `0x6B` music-command notification is an observed exception and is treated as raw.
 
-See [`../../docs/bike_ble_protocol.md`](../../docs/bike_ble_protocol.md) for the full reverse-engineered protocol and confidence notes.
+See [`../docs/bike_ble_protocol.md`](../docs/bike_ble_protocol.md) for the full reverse-engineered protocol and confidence notes.

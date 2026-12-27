@@ -1,0 +1,6 @@
+// Signing settings. Put your own values in Local.xcconfig, which Git ignores:
+//   cp ios/Config/Local.xcconfig.example ios/Config/Local.xcconfig
+PRODUCT_BUNDLE_IDENTIFIER = com.example.TVSBike
+DEVELOPMENT_TEAM =
+
+#include? "Local.xcconfig"

@@ -114,7 +114,7 @@ The APK also contains a separate `com.tvsm.unified.apache.common.sendreceive.Apa
 
 ### Live data capture after rider-name frame
 
-The user ran the probe with `--send-rider-name "BLE TEST"`. The logged TX bytes were `5B 52 A8 A6 AF CA BE AF B9 BE EA EA EA EA EA EA EA EA EA FF`, matching the APK's `0x5B 0x52` rider-name packet plus Apache XOR transform. About 30 ms later, `ST` began delivering repeated 20-byte frames, including IDs `0x10`, `0x11`, `0x12`, `0x5F`, `0x7D`, and `0x5B 0x42`. This is the first confirmed bike-to-Mac telemetry capture; the rider-name write preceded the stream, though that timing alone does not establish it as an authentication handshake.
+The probe was run with `--send-rider-name "BLE TEST"`. The logged TX bytes were `5B 52 A8 A6 AF CA BE AF B9 BE EA EA EA EA EA EA EA EA EA FF`, matching the APK's `0x5B 0x52` rider-name packet plus Apache XOR transform. About 30 ms later, `ST` began delivering repeated 20-byte frames, including IDs `0x10`, `0x11`, `0x12`, `0x5F`, `0x7D`, and `0x5B 0x42`. This is the first confirmed bike-to-Mac telemetry capture; the rider-name write preceded the stream, though that timing alone does not establish it as an authentication handshake.
 
 ### Cyclic BLE traffic and the ride button
 

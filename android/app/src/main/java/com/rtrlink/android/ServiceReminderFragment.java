@@ -1,237 +1,135 @@
 package com.rtrlink.android;
 
+import android.app.AlertDialog;
+import android.app.DatePickerDialog;
 import android.graphics.Color;
-import android.graphics.drawable.GradientDrawable;
-import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
-import android.view.LayoutInflater;
-import android.view.View;
-import android.view.ViewGroup;
-import android.widget.Button;
+import android.text.InputType;
+import android.widget.EditText;
 import android.widget.LinearLayout;
-import android.widget.TextView;
-import android.widget.Toast;
 
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
-import androidx.fragment.app.Fragment;
-
+import java.util.Calendar;
+import java.util.List;
 import java.util.Locale;
 
-public class ServiceReminderFragment extends Fragment {
+/** Service status from the bike plus the rider's own service log, warranty date and mileage calculator. */
+public final class ServiceReminderFragment extends ScreenFragment {
+    private static final String INTERVAL_KM = "service_interval_km", INTERVAL_MONTHS = "service_interval_months", WARRANTY_END = "warranty_end";
 
-    private static final int PANEL = 0xFF0E1012;
-    private static final int BORDER = 0xFF282B2E;
-    private static final int ORANGE = 0xFFE95937;
-    private static final int LIME = 0xFFC8F169;
+    @Override String title() { return "Service"; }
 
-    private BikeBleService bike;
-    private Handler uiHandler = new Handler(Looper.getMainLooper());
-    private Runnable refreshRunnable;
+    @Override void build(LinearLayout page) {
+        List<AppDatabase.ServiceEntry> log = AppDatabase.get(requireContext()).serviceHistory();
+        int odometer = AlertsEngine.number(telemetry(), "odometerKm", settings.number("last_odometer", 0));
 
-    private TextView typeText;
-    private TextView dueKmText;
-    private TextView dueDaysText;
-    private TextView lastKmText;
-    private TextView lastDateText;
-    private TextView descText;
-    private Button ackBtn;
-    private Button refreshBtn;
-
-    @Nullable
-    @Override
-    public View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup container, @Nullable Bundle savedInstanceState) {
-        LinearLayout root = new LinearLayout(requireContext());
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(16), dp(16), dp(16));
-        root.setBackgroundColor(PANEL);
-
-        // Title
-        TextView title = new TextView(requireContext());
-        title.setText("SERVICE REMINDER");
-        title.setTextSize(20);
-        title.setTextColor(ORANGE);
-        title.setTypeface(null, android.graphics.Typeface.BOLD);
-        title.setPadding(0, 0, 0, dp(20));
-        root.addView(title);
-
-        // Info card
-        LinearLayout infoCard = card();
-        infoCard.addView(text("Service Details", 13, LIME, true));
-
-        typeText = text("Type: —", 13, Color.WHITE, false);
-        dueKmText = text("Due: — km", 13, Color.WHITE, false);
-        dueDaysText = text("Due: — days", 13, Color.WHITE, false);
-        lastKmText = text("Last Service: — km", 13, Color.WHITE, false);
-        lastDateText = text("Last Service: —", 13, Color.WHITE, false);
-        descText = text("Description: —", 13, Color.CYAN, false);
-
-        infoCard.addView(typeText);
-        infoCard.addView(dueKmText);
-        infoCard.addView(dueDaysText);
-        infoCard.addView(lastKmText);
-        infoCard.addView(lastDateText);
-        infoCard.addView(descText);
-
-        root.addView(infoCard);
-        addGap(root, 20);
-
-        // Buttons
-        LinearLayout btnRow = row();
-        ackBtn = button("Acknowledge");
-        ackBtn.setOnClickListener(v -> acknowledgeService());
-        refreshBtn = button("Refresh");
-        refreshBtn.setOnClickListener(v -> requestServiceReminder());
-        btnRow.addView(ackBtn, new LinearLayout.LayoutParams(0, dp(50), 1));
-        btnRow.addView(refreshBtn, new LinearLayout.LayoutParams(0, dp(50), 1));
-        root.addView(btnRow);
-
-        return root;
-    }
-
-    @Override
-    public void onResume() {
-        super.onResume();
-        if (getActivity() instanceof MainActivity) {
-            bike = ((MainActivity) getActivity()).getBikeService();
-        }
-        startAutoRefresh();
-        requestServiceReminder();
-    }
-
-    @Override
-    public void onPause() {
-        super.onPause();
-        stopAutoRefresh();
-    }
-
-    private void startAutoRefresh() {
-        refreshRunnable = new Runnable() {
-            @Override
-            public void run() {
-                refreshUI();
-                uiHandler.postDelayed(this, 5000);
+        ui.section(page, "STATUS");
+        LinearLayout status = ui.card(page);
+        String due = telemetry().get("serviceDue");
+        ui.field(status, "Bike's service light", due == null ? "Connect the bike" : "true".equals(due) ? "Service due" : "Off");
+        ui.field(status, "Odometer", odometer > 0 ? odometer + " km" : "—");
+        int everyKm = settings.number(INTERVAL_KM, 0), everyMonths = settings.number(INTERVAL_MONTHS, 0);
+        if (!log.isEmpty() && (everyKm > 0 || everyMonths > 0)) {
+            AppDatabase.ServiceEntry last = log.get(0);
+            if (everyKm > 0) {
+                int left = last.km + everyKm - odometer;
+                ui.field(status, "Next by distance", (last.km + everyKm) + " km" + (odometer > 0 ? left >= 0 ? " (" + left + " left)" : " (overdue)" : ""));
             }
-        };
-        uiHandler.post(refreshRunnable);
-    }
+            if (everyMonths > 0) {
+                Calendar next = Calendar.getInstance();
+                next.setTimeInMillis(last.time);
+                next.add(Calendar.MONTH, everyMonths);
+                ui.field(status, "Next by date", Ui.date(next.getTimeInMillis()) + (next.getTimeInMillis() < System.currentTimeMillis() ? " (overdue)" : ""));
+            }
+        } else ui.note(status, "Enter your interval from the owner's manual and log one service to see the next due date.");
+        EditText km = number(status, "Service interval in km", everyKm);
+        EditText months = number(status, "Service interval in months", everyMonths);
+        ui.button(status, "Save interval", v -> {
+            settings.set(INTERVAL_KM, parse(km));
+            settings.set(INTERVAL_MONTHS, parse(months));
+            rebuild();
+        });
 
-    private void stopAutoRefresh() {
-        if (refreshRunnable != null) {
-            uiHandler.removeCallbacks(refreshRunnable);
+        ui.section(page, "BOOK OR FIND");
+        LinearLayout book = ui.card(page);
+        ui.note(book, "Online booking needs a TVS account, so RTR Link opens the map or the phone instead.");
+        ui.button(book, "Find a TVS service centre", v -> searchMap("TVS motorcycle service centre"));
+        ui.button(book, "Call TVS to book", v -> dial(SosFragment.TVS_CARE));
+
+        ui.section(page, "SERVICE HISTORY");
+        LinearLayout history = ui.card(page);
+        for (AppDatabase.ServiceEntry e : log) {
+            history.addView(ui.text(Ui.date(e.time) + " · " + e.km + " km", 14, Color.WHITE, true));
+            ui.note(history, (e.note.isEmpty() ? "Service" : e.note) + "  (hold to delete)");
+            history.getChildAt(history.getChildCount() - 1).setOnLongClickListener(v -> { confirmDelete(e); return true; });
         }
+        if (log.isEmpty()) ui.note(history, "Nothing logged yet.");
+        ui.button(history, "Log a service", v -> logService(odometer));
+
+        ui.section(page, "WARRANTY");
+        LinearLayout warranty = ui.card(page);
+        long end = settings.longNumber(WARRANTY_END, 0);
+        long daysLeft = (end - System.currentTimeMillis()) / 86_400_000L;
+        ui.field(warranty, "Ends", end == 0 ? "Not set" : Ui.date(end) + (daysLeft >= 0 ? " (" + daysLeft + " days)" : " (ended)"));
+        ui.button(warranty, "Set end date from your invoice", v -> pickDate(end, time -> { settings.set(WARRANTY_END, time); rebuild(); }));
+
+        ui.section(page, "MILEAGE CALCULATOR");
+        LinearLayout mileage = ui.card(page);
+        EditText distance = decimal(mileage, "Distance since last full tank (km)");
+        EditText litres = decimal(mileage, "Fuel to fill the tank (litres)");
+        EditText price = decimal(mileage, "Price per litre (optional)");
+        ui.button(mileage, "Calculate", v -> {
+            double d = real(distance), l = real(litres), p = real(price);
+            if (d <= 0 || l <= 0) { toast("Enter the distance and the fuel"); return; }
+            String text = String.format(Locale.US, "%.1f km/l", d / l) + (p > 0 ? String.format(Locale.US, "\n%.2f per km", l * p / d) : "");
+            new AlertDialog.Builder(requireContext()).setTitle("Mileage").setMessage(text).setPositiveButton("OK", null).show();
+        });
     }
 
-    private void refreshUI() {
-        if (bike == null) return;
-        BikeProtocol.ServiceReminder svc = bike.getServiceReminder();
-        if (svc == null) return;
+    private interface OnDate { void picked(long time); }
 
-        typeText.setText("Type: " + serviceTypeName(svc.serviceType));
-        dueKmText.setText("Due: " + (svc.dueKm > 0 ? svc.dueKm + " km" : "—"));
-        dueDaysText.setText("Due: " + (svc.dueDays > 0 ? svc.dueDays + " days" : "—"));
-        lastKmText.setText("Last Service: " + (svc.lastServiceKm > 0 ? svc.lastServiceKm + " km" : "—"));
-        lastDateText.setText("Last Service: " + (svc.lastServiceDate > 0 ? formatTimestamp(svc.lastServiceDate) : "—"));
-        descText.setText("Description: " + (svc.description != null ? svc.description : "—"));
+    private void pickDate(long start, OnDate done) {
+        Calendar c = Calendar.getInstance();
+        if (start > 0) c.setTimeInMillis(start);
+        new DatePickerDialog(requireContext(), (view, y, m, d) -> {
+            Calendar out = Calendar.getInstance();
+            out.set(y, m, d, 12, 0, 0);
+            done.picked(out.getTimeInMillis());
+        }, c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).show();
     }
 
-    private void acknowledgeService() {
-        if (bike == null) {
-            showToast("Not connected to bike");
-            return;
-        }
-        BikeProtocol.ServiceReminder svc = bike.getServiceReminder();
-        if (svc != null) {
-            bike.acknowledgeServiceReminder(svc.serviceType);
-            showToast("Service reminder acknowledged");
-        }
+    private void logService(int odometer) {
+        pickDate(0, time -> {
+            LinearLayout form = new LinearLayout(requireContext());
+            form.setOrientation(LinearLayout.VERTICAL);
+            form.setPadding(ui.dp(20), ui.dp(8), ui.dp(20), 0);
+            EditText km = number(form, "Odometer (km)", odometer);
+            EditText note = ui.input(form, "What was done", "");
+            new AlertDialog.Builder(requireContext()).setTitle(Ui.date(time)).setView(form).setNegativeButton("Cancel", null)
+                    .setPositiveButton("Save", (d, w) -> {
+                        AppDatabase.get(requireContext()).addService(time, parse(km), note.getText().toString().trim());
+                        rebuild();
+                    }).show();
+        });
     }
 
-    private void requestServiceReminder() {
-        if (bike != null) {
-            // This would request service reminder from cluster
-            showToast("Requesting service reminder...");
-        }
+    private void confirmDelete(AppDatabase.ServiceEntry e) {
+        new AlertDialog.Builder(requireContext()).setTitle("Delete this entry?").setNegativeButton("Cancel", null)
+                .setPositiveButton("Delete", (d, w) -> { AppDatabase.get(requireContext()).deleteService(e.id); rebuild(); }).show();
     }
 
-    private String serviceTypeName(int type) {
-        switch (type) {
-            case 0: return "Oil Change";
-            case 1: return "General Service";
-            case 2: return "Brake Service";
-            case 3: return "Chain Service";
-            case 4: return "Tire Service";
-            case 5: return "Battery Service";
-            default: return "Service " + type;
-        }
+    private EditText number(LinearLayout parent, String hint, int value) {
+        EditText input = ui.input(parent, hint, value > 0 ? Integer.toString(value) : "");
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        return input;
     }
 
-    private String formatTimestamp(long epochMs) {
-        java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US);
-        sdf.setTimeZone(java.util.TimeZone.getDefault());
-        return sdf.format(new java.util.Date(epochMs));
+    private EditText decimal(LinearLayout parent, String hint) {
+        EditText input = ui.input(parent, hint, "");
+        input.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        return input;
     }
 
-    private void showToast(String msg) {
-        if (getContext() != null) Toast.makeText(getContext(), msg, Toast.LENGTH_SHORT).show();
-    }
-
-    // UI helpers
-    private LinearLayout card() {
-        LinearLayout card = new LinearLayout(requireContext());
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(12), dp(12), dp(12), dp(12));
-        styleCard(card, 12);
-        return card;
-    }
-
-    private LinearLayout row() {
-        LinearLayout row = new LinearLayout(requireContext());
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        int gap = dp(8);
-        row.setPadding(gap, 0, gap, 0);
-        return row;
-    }
-
-    private TextView text(String txt, int size, int color, boolean bold) {
-        TextView tv = new TextView(requireContext());
-        tv.setText(txt);
-        tv.setTextSize(size);
-        tv.setTextColor(color);
-        if (bold) tv.setTypeface(null, android.graphics.Typeface.BOLD);
-        return tv;
-    }
-
-    private Button button(String txt) {
-        Button btn = new Button(requireContext());
-        btn.setText(txt);
-        btn.setTextSize(13);
-        btn.setTextColor(Color.WHITE);
-        btn.setAllCaps(false);
-        btn.setBackgroundTintList(android.content.res.ColorStateList.valueOf(ORANGE));
-        btn.setMinHeight(dp(40));
-        btn.setPadding(dp(16), dp(8), dp(16), dp(8));
-        return btn;
-    }
-
-    private void addGap(LinearLayout parent, int dpVal) {
-        View gap = new View(requireContext());
-        gap.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(dpVal)));
-        parent.addView(gap);
-    }
-
-    private void styleCard(View view, int radiusDp) {
-        GradientDrawable shape = new GradientDrawable();
-        shape.setColor(PANEL);
-        shape.setCornerRadius(dp(radiusDp));
-        shape.setStroke(dp(1), BORDER);
-        view.setBackground(shape);
-    }
-
-    private int dp(int val) {
-        float density = requireContext().getResources().getDisplayMetrics().density;
-        return Math.round(val * density);
+    private static int parse(EditText input) { return (int) real(input); }
+    private static double real(EditText input) {
+        try { return Double.parseDouble(input.getText().toString().trim()); } catch (NumberFormatException e) { return 0; }
     }
 }

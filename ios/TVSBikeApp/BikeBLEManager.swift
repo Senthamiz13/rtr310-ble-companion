@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreBluetooth
 import Combine
 import Foundation
@@ -128,6 +129,9 @@ final class BikeBLEManager: NSObject, ObservableObject {
     @Published private(set) var devices: [BikeDevice] = []
     @Published private(set) var connectionMessage = "Bluetooth is starting…"
     @Published private(set) var telemetry = BikeTelemetry()
+    /// Full decoded telemetry as named display strings, matching the Android BikeProtocol output.
+    /// The dashboard reads from this so every tile shows what the Android app shows.
+    @Published private(set) var bikeData: [String: String] = [:]
     @Published private(set) var frameCounts: [UInt8: Int] = [:]
     @Published private(set) var notificationCount = 0
     @Published private(set) var malformedFrameCount = 0
@@ -173,8 +177,20 @@ final class BikeBLEManager: NSObject, ObservableObject {
     private var lastMobileStatusQueuedAt: Date?
     private var latestDocumentAck = 0
     private var latestDocumentAckStatus: UInt8?
+    private var latestDocumentAckFlag: UInt8 = 0
+    private var docAckPending = false
     private var lastMusicCommand: UInt8?
     private var lastMusicCommandAt: TimeInterval = 0
+    private let musicPlayer = MPMusicPlayerController.systemMusicPlayer
+    private var musicObserversStarted = false
+    private var lastPushedTrackKey: String?
+    private let settings = AppSettings.shared
+    let rideAlerts = RideAlerts()
+    let location = LocationLink()
+    let crash = CrashGuard()
+    let rideMetrics = RideMetrics()
+    let navigation = ClusterNavigation()
+    private var safetyWired = false
     private var documentBackgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var welcomeClearTask: Task<Void, Never>?
     private enum ScanPurpose: Equatable { case automatic, deviceSelection }
@@ -192,6 +208,8 @@ final class BikeBLEManager: NSObject, ObservableObject {
         }
         preferredBikeName = UserDefaults.standard.string(forKey: Self.bikeNameDefaultsKey)
         super.init()
+        navigation.send = { [weak self] data, label in self?.sendNavigationFrame(data, label: label) ?? false }
+        navigation.placeAfterNavigation = { [weak self] in self?.location.placeName ?? "" }
         central = CBCentralManager(
             delegate: self,
             queue: .main,
@@ -310,6 +328,7 @@ final class BikeBLEManager: NSObject, ObservableObject {
         logEvent("connect_requested", details: ["name": device.name, "rssi_dbm": device.rssi, "peripheral_state": device.peripheral.state.rawValue])
         connectionMessage = "Connecting to \(device.name)…"
         telemetry = BikeTelemetry()
+        bikeData.removeAll()
         frameCounts.removeAll()
         notificationCount = 0
         malformedFrameCount = 0
@@ -366,6 +385,88 @@ final class BikeBLEManager: NSObject, ObservableObject {
         }
         enqueueWrite(label: "mobile_status_0x4A_initial", data: makeMobileStatusFrame())
         lastMobileStatusQueuedAt = Date()
+        startMusicObservers()
+        pushNowPlaying()
+        wireSafetyIfNeeded()
+        location.start()
+        crash.refresh(bikeConnected: true)
+    }
+
+    private func wireSafetyIfNeeded() {
+        guard !safetyWired else { return }
+        safetyWired = true
+        crash.speedProvider = { [weak self] in self?.telemetry.speedKph ?? 0 }
+        crash.telemetryAgeMsProvider = { [weak self] in
+            guard let time = self?.lastFrameTime else { return .greatestFiniteMagnitude }
+            return Date().timeIntervalSince(time) * 1000
+        }
+        crash.locationProvider = { [weak self] in self?.location.lastLocation }
+    }
+
+    // MARK: - Music now-playing on the cluster
+
+    /// Begins watching the system music player (Apple Music / local library) and pushes
+    /// title/artist/album/state to the cluster, matching the Android MusicLink behaviour.
+    /// Third-party apps (Spotify etc.) are not exposed by this public API.
+    private func startMusicObservers() {
+        guard !musicObserversStarted else { return }
+        musicObserversStarted = true
+        MPMediaLibrary.requestAuthorization { _ in } // needs NSAppleMusicUsageDescription in Info.plist
+        musicPlayer.beginGeneratingPlaybackNotifications()
+        NotificationCenter.default.addObserver(self, selector: #selector(musicPlaybackChanged),
+            name: .MPMusicPlayerControllerNowPlayingItemDidChange, object: musicPlayer)
+        NotificationCenter.default.addObserver(self, selector: #selector(musicPlaybackChanged),
+            name: .MPMusicPlayerControllerPlaybackStateDidChange, object: musicPlayer)
+        logEvent("music_observers_started")
+    }
+
+    @objc nonisolated private func musicPlaybackChanged() {
+        Task { @MainActor in self.pushNowPlaying() }
+    }
+
+    /// Sends the current song to the cluster: title (0x62), artist (0x63), album (0x61) on a
+    /// track change, and the state frame (0x60) with position, length and volume each time.
+    private func pushNowPlaying() {
+        guard isConnected, !documentTransferActive else { return }
+        let item = musicPlayer.nowPlayingItem
+        let title = item?.title ?? ""
+        let artist = item?.artist ?? ""
+        let album = item?.albumTitle ?? ""
+        let playing = musicPlayer.playbackState == .playing
+        let position = musicPlayer.currentPlaybackTime
+        let current = Int(position.isFinite && position > 0 ? position : 0)
+        let duration = Int(item?.playbackDuration ?? 0)
+        let volumePct = Int((AVAudioSession.sharedInstance().outputVolume * 100).rounded())
+
+        let trackKey = "\(title)|\(artist)|\(album)"
+        if trackKey != lastPushedTrackKey {
+            lastPushedTrackKey = trackKey
+            enqueueWrite(label: "music_title_0x62", data: makeTextFrame(id: 0x62, text: title))
+            enqueueWrite(label: "music_artist_0x63", data: makeTextFrame(id: 0x63, text: artist))
+            enqueueWrite(label: "music_album_0x61", data: makeTextFrame(id: 0x61, text: album))
+        }
+        enqueueWrite(label: "music_state_0x60", data: makeMusicStateFrame(
+            playing: playing,
+            curMin: current / 60, curSec: current % 60,
+            totMin: duration / 60, totSec: duration % 60,
+            volumePct: volumePct))
+    }
+
+    /// Music state frame, byte-for-byte like Android musicStateFrame / TVS returnPlayPauseStateApache:
+    /// body[1]&[12]=state (0 playing, 1 paused), body[2]=1, body[3]=curMin, body[4]=curSec,
+    /// body[5]=volume%, body[10]=totMin, body[11]=totSec.  (body index k = frame index k+2.)
+    private func makeMusicStateFrame(playing: Bool, curMin: Int, curSec: Int, totMin: Int, totSec: Int, volumePct: Int) -> Data {
+        let state: UInt8 = playing ? 0 : 1
+        var body = [UInt8](repeating: 0, count: 17)
+        body[1] = state
+        body[2] = 1
+        body[3] = UInt8(clamping: curMin)
+        body[4] = UInt8(clamping: curSec)
+        body[5] = UInt8(clamping: volumePct)
+        body[10] = UInt8(clamping: totMin)
+        body[11] = UInt8(clamping: totSec)
+        body[12] = state
+        return makeAppFrame(id: 0x60, body: body)
     }
 
     private func makeCustomTextFrame(text: String, marker: UInt8) -> Data {
@@ -452,14 +553,14 @@ final class BikeBLEManager: NSObject, ObservableObject {
         writeQueue.removeFirst()
         writeInFlight = pending
         let wireBytes = [UInt8](pending.data)
-        logEvent("write_tx", details: [
+        if !pending.label.hasPrefix("nav_") { logEvent("write_tx", details: [
             "label": pending.label,
             "characteristic": writeCharacteristic.uuid.uuidString,
             "length": wireBytes.count,
             "wire_hex": wireBytes.map { String(format: "%02X", $0) }.joined(separator: " "),
             "decoded_hex": decodedWriteBytes(pending.data).map { String(format: "%02X", $0) }.joined(separator: " "),
             "mapping_note": writeMappingNote(pending.data)
-        ])
+        ]) } // turns repeat every 0.4 s and hold road names
         connectedPeripheral.writeValue(pending.data, for: writeCharacteristic, type: .withResponse)
     }
 
@@ -536,7 +637,7 @@ final class BikeBLEManager: NSObject, ObservableObject {
     private func decodedWriteBytes(_ data: Data) -> [UInt8] {
         var bytes = [UInt8](data)
         guard bytes.count > 3 else { return bytes }
-        let isAppFrame = bytes[0] == 0x5B && [0x4A, 0x4C, 0x52].contains(bytes[1])
+        let isAppFrame = bytes[0] == 0x5B && [0x4A, 0x4C, 0x52, 0x60, 0x61, 0x62, 0x63].contains(bytes[1])
         let isDocumentFrame = bytes[0] == 0x5A && (bytes[1] == 0x53 || bytes[1] == 0x55)
         if isAppFrame || isDocumentFrame {
             for index in 2..<(bytes.count - 1) { bytes[index] ^= 0xEA }
@@ -633,6 +734,8 @@ final class BikeBLEManager: NSObject, ObservableObject {
             for index in 2..<(frame.count - 1) { frame[index] ^= 0xEA }
             latestDocumentAck = (Int(frame[5]) << 8) | Int(frame[6])
             latestDocumentAckStatus = frame[7]
+            latestDocumentAckFlag = frame.count > 8 ? frame[8] : 0
+            docAckPending = true
             frameCounts[0x54, default: 0] += 1
             lastFrameSummary = "Document transfer: frame \(latestDocumentAck), status \(frame[7])"
             logEvent("document_ack_received", details: [
@@ -672,6 +775,10 @@ final class BikeBLEManager: NSObject, ObservableObject {
         let frameID = frame[1]
         frameCounts[frameID, default: 0] += 1
         lastFrameSummary = String(format: "Received frame 0x%02X", frameID)
+
+        // Full Android-parity decode into the named telemetry map that the dashboard reads.
+        let decoded = BikeDecoder.decode(raw)
+        if !decoded.isEmpty { bikeData.merge(decoded) { _, new in new } }
 
         switch frameID {
         case 0x10:
@@ -735,6 +842,87 @@ final class BikeBLEManager: NSObject, ObservableObject {
         default:
             break
         }
+
+        if frameID == 0x10, !decoded.isEmpty { feedSpeed() }
+        if frameID == 0x10 || frameID == 0x11 || frameID == 0x12 {
+            runRideAlerts()
+        }
+    }
+
+    /// Feeds the decoded bike values and user settings into the ride-alerts engine, as Android does.
+    private func runRideAlerts() {
+        var options = AlertsEngine.Options()
+        options.overspeed = settings.on(AppSettings.Key.alertOverspeed)
+        options.limitKph = settings.overspeedLimit
+        options.limitFromBike = settings.on(AppSettings.Key.overspeedFromBike)
+        options.bike = settings.on(AppSettings.Key.alertBike)
+        options.stand = settings.on(AppSettings.Key.alertStand)
+        options.indicator = settings.on(AppSettings.Key.alertIndicator)
+        options.breaks = settings.on(AppSettings.Key.alertBreak)
+        options.tyres = settings.on(AppSettings.Key.alertTpms)
+        options.tyreLow = settings.number(AppSettings.Key.tpmsLow, 18)
+        options.tyreHigh = settings.number(AppSettings.Key.tpmsHigh, 40)
+        options.breakMinutes = settings.number(AppSettings.Key.breakMinutes, 90)
+        options.breakKm = settings.number(AppSettings.Key.breakKm, 100)
+
+        var inputs = AlertsEngine.Inputs()
+        inputs.speedKph = bikeInt("speedKph")
+        inputs.engineRPM = bikeInt("engineRPM")
+        inputs.fuelPercent = bikeInt("fuelPercent")
+        inputs.batteryVoltage = bikeInt("batteryVoltage")
+        inputs.engineTemperatureC = bikeInt("engineTemperatureC")
+        inputs.engineWarning = bikeBool("engineWarning")
+        inputs.serviceDue = bikeBool("serviceDue")
+        inputs.frontTyrePsi = bikeData["frontTyrePsi"].flatMap { Double($0) }
+        inputs.rearTyrePsi = bikeData["rearTyrePsi"].flatMap { Double($0) }
+        inputs.sideStandStatus = bikeBool("sideStandStatus")
+        inputs.engineStopSwitch = bikeBool("engineStopSwitch")
+        inputs.turnSignalCode = bikeInt("turnSignalCode")
+        inputs.odometerKm = bikeData["odometerKm"].flatMap { Double($0) }
+        inputs.bikeOverspeedLimitKph = bikeInt("bikeOverspeedLimitKph")
+        inputs.bikeOverspeedOn = bikeBool("bikeOverspeedOn")
+
+        rideAlerts.update(inputs, options: options,
+                          speakAlerts: settings.on(AppSettings.Key.speakAlerts),
+                          beepEnabled: settings.on(AppSettings.Key.alertBeep))
+    }
+
+    private func bikeInt(_ key: String) -> Int? {
+        bikeData[key].flatMap { Double($0) }.map { Int($0.rounded()) }
+    }
+
+    private func bikeBool(_ key: String) -> Bool? { bikeData[key].map { $0 == "true" } }
+
+    /// Only frame 0x10 carries a new speed, so sprint timing is not fed stale repeats.
+    private func feedSpeed() {
+        guard let speed = bikeInt("speedKph") else { return }
+        crash.onSpeed(speed)
+        rideMetrics.feed(speed, Date().timeIntervalSince1970 * 1000)
+        bikeData["accelerationG"] = String(format: "%.2f", rideMetrics.accelerationG)
+        bikeData["maxAccelerationG"] = String(format: "%.2f", rideMetrics.maxAccelerationG)
+        bikeData["maxDecelerationG"] = String(format: "%.2f", rideMetrics.maxDecelerationG)
+        if rideMetrics.zeroTo60 >= 0 { bikeData["sessionZeroTo60"] = String(format: "%.1f", rideMetrics.zeroTo60) }
+        if rideMetrics.zeroTo100 >= 0 { bikeData["sessionZeroTo100"] = String(format: "%.1f", rideMetrics.zeroTo100) }
+    }
+
+    /// Queues a navigation frame. Turns repeat every 0.4 s, so a frame that is still waiting is
+    /// replaced instead of piling up behind a slow link.
+    private func sendNavigationFrame(_ data: Data, label: String) -> Bool {
+        guard isConnected, writeCharacteristic != nil, !documentTransferActive else { return false }
+        if let waiting = writeQueue.firstIndex(where: { $0.label == label }) {
+            writeQueue[waiting] = PendingWrite(label: label, data: data)
+        } else {
+            writeQueue.append(PendingWrite(label: label, data: data))
+        }
+        writeNextIfPossible()
+        return true
+    }
+
+    func resetRideMetrics() {
+        rideMetrics.reset()
+        for key in ["accelerationG", "maxAccelerationG", "maxDecelerationG", "sessionZeroTo60", "sessionZeroTo100"] {
+            bikeData[key] = nil
+        }
     }
 
     private func handleBikeMusicCommand(_ command: UInt8) {
@@ -791,6 +979,8 @@ final class BikeBLEManager: NSObject, ObservableObject {
         documentTransferMessage = "Starting transfer…"
         latestDocumentAck = 0
         latestDocumentAckStatus = nil
+        latestDocumentAckFlag = 0
+        docAckPending = false
         logEvent("document_transfer_started", details: ["picture_number": pictureNumber, "frames": totalFrames, "payload_bytes": payload.count])
         defer {
             documentTransferActive = false
@@ -800,34 +990,67 @@ final class BikeBLEManager: NSObject, ObservableObject {
             }
         }
         do {
-            try await sendDocumentPacket(Self.documentInit(picture: pictureNumber, total: totalFrames, current: 1, status: 1, name: safeName), label: "document_init", peripheral: peripheral, characteristic: characteristic)
-            try await Task.sleep(for: .milliseconds(150))
-            for sequence in 1...totalFrames {
-                let start = (sequence - 1) * chunkSize
-                let end = min(start + chunkSize, payload.count)
-                let chunk = payload.subdata(in: start..<end)
-                try await sendDocumentPacket(Self.documentChunk(sequence: sequence, chunk: chunk), label: "document_chunk_\(sequence)", peripheral: peripheral, characteristic: characteristic)
-                documentTransferProgress = Double(sequence) / Double(totalFrames)
-                if sequence % 20 == 0 {
-                    documentTransferMessage = "Sending… \(sequence) / \(totalFrames)"
-                    logEvent("document_transfer_progress", details: ["sent_frames": sequence, "total_frames": totalFrames, "acknowledged_frames": latestDocumentAck])
-                    if sequence < totalFrames { try await waitForDocumentAck(atLeast: sequence) }
+            // Init with frame number 0 — then the cluster drives the transfer.
+            try await sendDocumentPacket(Self.documentInit(picture: pictureNumber, total: totalFrames, current: 0, status: 1, name: safeName), label: "document_init", peripheral: peripheral, characteristic: characteristic)
+            docAckPending = false
+            var confirmed = false
+            var windows = 0
+            let overallDeadline = Date().addingTimeInterval(180)
+            // Cluster-driven window loop, matching TVS observeDocTransferFromCluster -> handleImageTransfer:
+            // the cluster replies with frame 0x54 giving the next frame index (0-based), a status (byte 7),
+            // and a flag (byte 8). We send the 20-frame window it asks for until it reports COMPLETE (3).
+            while Date() < overallDeadline {
+                guard let ack = try await waitForNextDocAck(timeout: 12) else { break } // cluster went silent
+                if ack.status == 3 { confirmed = true; break }
+                if ack.status == 0x20 { throw DocumentTransferError.slotFull }
+                var from = ack.frame
+                if ack.status == 1 && ack.flag == 2 && from > 0 { from -= 1 } // re-transmission
+                let end = min(from + 20, totalFrames)
+                var idx = from
+                while idx < end {
+                    guard isConnected else { throw DocumentTransferError.disconnected }
+                    let seq = idx + 1 // chunk sequence is 1-based
+                    let start = idx * chunkSize
+                    if start < payload.count {
+                        let stop = min(start + chunkSize, payload.count)
+                        let chunk = payload.subdata(in: start..<stop)
+                        try await sendDocumentPacket(Self.documentChunk(sequence: seq, chunk: chunk), label: "document_chunk_\(seq)", peripheral: peripheral, characteristic: characteristic)
+                        try await Task.sleep(for: .milliseconds(50)) // TVS inter-frame delay
+                    }
+                    idx += 1
                 }
+                documentTransferProgress = min(1.0, Double(end) / Double(totalFrames))
+                documentTransferMessage = "Sending… \(Int(documentTransferProgress * 100))%"
+                windows += 1
             }
-            try await sendDocumentPacket(Self.documentInit(picture: pictureNumber, total: totalFrames, current: totalFrames, status: 3, name: safeName), label: "document_complete", peripheral: peripheral, characteristic: characteristic)
-            if (try? await waitForDocumentCompletion(atLeast: totalFrames)) != nil {
+            if confirmed {
+                documentTransferProgress = 1
                 documentTransferMessage = "Bike confirmed the document."
-                logEvent("document_transfer_completed", details: ["acknowledged_frames": latestDocumentAck])
+                logEvent("document_transfer_completed", details: ["windows": windows])
                 await sendDocumentDisplayMessage(name: name, peripheral: peripheral, characteristic: characteristic)
             } else {
-                documentTransferMessage = "Sent all image data; bike confirmation was not received."
-                logEvent("document_transfer_unconfirmed", details: ["sent_frames": totalFrames])
+                documentTransferMessage = "Sent the image data; the bike did not confirm. Check its display."
+                logEvent("document_transfer_unconfirmed", details: ["windows": windows, "frames": totalFrames])
             }
         } catch {
             documentTransferMessage = "Transfer failed: \(error.localizedDescription)"
-            logEvent("document_transfer_failed", details: ["sent_frames": Int(documentTransferProgress * Double(totalFrames)), "error": error.localizedDescription])
+            logEvent("document_transfer_failed", details: ["error": error.localizedDescription])
             throw error
         }
+    }
+
+    /// Waits for the next cluster 0x54 response; returns nil on timeout.
+    private func waitForNextDocAck(timeout: Int) async throws -> (status: UInt8, frame: Int, flag: UInt8)? {
+        let deadline = Date().addingTimeInterval(TimeInterval(timeout))
+        while Date() < deadline {
+            if docAckPending {
+                docAckPending = false
+                return (latestDocumentAckStatus ?? 0, latestDocumentAck, latestDocumentAckFlag)
+            }
+            guard isConnected else { throw DocumentTransferError.disconnected }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        return nil
     }
 
     private func sendDocumentDisplayMessage(name: String, peripheral: CBPeripheral, characteristic: CBCharacteristic) async {
@@ -894,64 +1117,50 @@ final class BikeBLEManager: NSObject, ObservableObject {
         throw DocumentTransferError.acknowledgementTimeout(frame)
     }
 
+    // 17-byte body → 20-byte frame, matching TVS byteArrayForInitImageTransfer:
+    // [0x5A][0x53][picNo][total BE16][frameNo BE16][status][extra][name<=10][pad][0xFF].
     private static func documentInit(picture: Int, total: Int, current: Int, status: UInt8, name: String) -> Data {
         var body: [UInt8] = [UInt8(picture), UInt8((total >> 8) & 0xff), UInt8(total & 0xff), UInt8((current >> 8) & 0xff), UInt8(current & 0xff), status, picture == 4 ? 5 : (picture == 5 ? 10 : 0)]
         body.append(contentsOf: name.utf8.prefix(10))
-        body += repeatElement(0, count: 20 - body.count)
+        body += repeatElement(0, count: max(0, 17 - body.count))
+        body = Array(body.prefix(17))
         return Data([0x5a, 0x53] + body.map { $0 ^ 0xea } + [0xff])
     }
 
+    // One image data frame, matching TVS byteArrayForImageTransfer:
+    // [0x5A][0x55][seq BE16][128 data, zero-padded][0x00][0xFF]. The byte before the
+    // trailer is a constant 0x00 — TVS does NOT put a checksum there.
     private static func documentChunk(sequence: Int, chunk: Data) -> Data {
         var data = Array(chunk.prefix(128))
         data += repeatElement(0, count: 128 - data.count)
         let sequenceBytes = [UInt8((sequence >> 8) & 0xff), UInt8(sequence & 0xff)]
-        let checksumInput = [0x5a, 0x55] + sequenceBytes + data
-        let checksum = UInt8((0xff - (checksumInput.reduce(0, { ($0 + Int($1)) & 0xff })) ) & 0xff)
-        return Data([0x5a, 0x55] + (sequenceBytes + data + [checksum]).map { $0 ^ 0xea } + [0xff])
+        let body = sequenceBytes + data + [0x00] // 0x00 before the 0xFF trailer
+        return Data([0x5a, 0x55] + body.map { $0 ^ 0xea } + [0xff])
     }
 
+    // The image payload for the cluster, matching TVS BLEImageTransferUtils.getTotalByteArray:
+    // the 800×480 bitmap compressed to PNG. The cluster decodes the PNG — it is NOT raw RGB565.
     private static func makeDocumentPayload(from image: UIImage) throws -> Data {
-        guard let source = image.cgImage else { throw DocumentTransferError.invalidImage }
-        // APK constants are 0x320 × 0x1E0 = 800 × 480 px. Its transfer
-        // bitmap is RGB_565 (2 bytes/pixel), which matches the 768,000-byte
-        // payload and 6,000 chunks in the HCI capture.
-        let width = 800, height = 480
-        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue), let pixels = context.data else { throw DocumentTransferError.invalidImage }
-        context.interpolationQuality = .high
-        // Android's RGB_565 target starts black and its ImageView FIT_CENTER
-        // preserves the cropped image's aspect ratio inside the 800×480 canvas.
-        context.setFillColor(gray: 0, alpha: 1)
-        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        context.translateBy(x: 0, y: CGFloat(height))
-        context.scaleBy(x: 1, y: -1) // Android bitmap rows start at the top.
-        let fit = min(CGFloat(width) / CGFloat(source.width), CGFloat(height) / CGFloat(source.height))
-        let drawWidth = CGFloat(source.width) * fit
-        let drawHeight = CGFloat(source.height) * fit
-        let drawRect = CGRect(x: (CGFloat(width) - drawWidth) / 2, y: (CGFloat(height) - drawHeight) / 2, width: drawWidth, height: drawHeight)
-        context.draw(source, in: drawRect)
-        let bytes = pixels.bindMemory(to: UInt8.self, capacity: width * height * 4)
-        var packed = Data(capacity: width * height * 2)
-        // The repeated 2×2 bike output showed that this receiver consumes a
-        // conventional row-major raster. Emit complete scanlines; the bike
-        // needs the vertical row reversal, but not a horizontal mirror.
-        for y in 0..<height {
-            let sourceY = height - 1 - y
-            for x in 0..<width {
-                let sourceX = x
-                let pixel = (sourceY * width + sourceX) * 4
-                let blue = UInt16(bytes[pixel])
-                let green = UInt16(bytes[pixel + 1])
-                let red = UInt16(bytes[pixel + 2])
-                let rgb565 = ((red >> 3) << 11) | ((green >> 2) << 5) | (blue >> 3)
-                packed.append(UInt8(rgb565 & 0xff))
-                packed.append(UInt8(rgb565 >> 8))
-            }
+        let width: CGFloat = 800, height: CGFloat = 480
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1          // exactly 800×480 pixels, not ×deviceScale
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format)
+        let rendered = renderer.image { ctx in
+            // Black canvas, aspect-fit the cropped image (matches Android FIT_CENTER on an 800×480 canvas).
+            UIColor.black.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            let fit = min(width / image.size.width, height / image.size.height)
+            let drawWidth = image.size.width * fit
+            let drawHeight = image.size.height * fit
+            image.draw(in: CGRect(x: (width - drawWidth) / 2, y: (height - drawHeight) / 2, width: drawWidth, height: drawHeight))
         }
-        return packed
+        guard let png = rendered.pngData() else { throw DocumentTransferError.invalidImage }
+        return png
     }
 
     enum DocumentTransferError: LocalizedError {
-        case notConnected, disconnected, invalidImage, invalidPictureNumber, alreadySending, imageTooLarge
+        case notConnected, disconnected, invalidImage, invalidPictureNumber, alreadySending, imageTooLarge, slotFull
         case acknowledgementTimeout(Int), bikeRejected(UInt8)
         var errorDescription: String? {
             switch self {
@@ -961,6 +1170,7 @@ final class BikeBLEManager: NSObject, ObservableObject {
             case .invalidPictureNumber: return "Choose one of the three bike document slots."
             case .alreadySending: return "A document is already being sent."
             case .imageTooLarge: return "This image is larger than the bike transfer limit. Crop it more tightly and try again."
+            case .slotFull: return "This slot is full on the bike. Delete it or choose another slot."
             case .acknowledgementTimeout(let frame): return "The bike did not acknowledge frame \(frame)."
             case .bikeRejected(let status): return "The bike reported transfer status \(status)."
             }
@@ -1089,6 +1299,10 @@ extension BikeBLEManager: CBCentralManagerDelegate {
             self.connectedPeripheral = nil
             self.notifyCharacteristic = nil
             self.writeCharacteristic = nil
+            self.rideAlerts.onDisconnected()
+            self.location.saveParked()
+            self.location.stop()
+            self.crash.refresh(bikeConnected: false)
             self.writeInFlight?.continuation?.resume(throwing: DocumentTransferError.disconnected)
             self.writeQueue.forEach { $0.continuation?.resume(throwing: DocumentTransferError.disconnected) }
             self.writeQueue.removeAll()
@@ -1198,12 +1412,13 @@ extension BikeBLEManager: CBPeripheralDelegate {
             } else {
                 pending?.continuation?.resume(returning: ())
             }
-            self.logEvent(error == nil ? "write_response_success" : "write_response_error", details: [
+            if pending?.label == "nav_0x4E" { self.navigation.delivered(error) }
+            if pending?.label.hasPrefix("nav_") != true || error != nil { self.logEvent(error == nil ? "write_response_success" : "write_response_error", details: [
                 "label": pending?.label ?? "unknown",
                 "characteristic": characteristic.uuid.uuidString,
                 "error": error?.localizedDescription ?? "none",
                 "att_success_means_bike_received_write": error == nil
-            ])
+            ]) }
             self.writeNextIfPossible()
         }
     }

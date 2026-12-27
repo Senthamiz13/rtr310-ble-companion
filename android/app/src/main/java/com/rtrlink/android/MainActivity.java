@@ -1,15 +1,12 @@
 package com.rtrlink.android;
 
 import android.Manifest;
-import android.app.Activity;
 import android.app.AlertDialog;
-import android.bluetooth.BluetoothAdapter;
 import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
-import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -26,12 +23,10 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
-import android.util.Log;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
-import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
@@ -43,69 +38,99 @@ import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import org.json.JSONArray;
-import org.json.JSONObject;
-
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
+import androidx.activity.OnBackPressedCallback;
+import androidx.core.content.FileProvider;
 import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentTransaction;
 
 public final class MainActivity extends androidx.appcompat.app.AppCompatActivity implements BikeBleService.Listener {
     private static final int REQUEST_PERMISSIONS = 20;
     private static final int REQUEST_IMAGE = 21;
-    private static final int ORANGE = Color.rgb(233, 89, 55);
-    private static final int LIME = Color.rgb(200, 241, 105);
-    private static final int PANEL = Color.rgb(14, 16, 18);
-    private static final int BORDER = Color.rgb(40, 43, 46);
+    private static final int REQUEST_FEATURE = 22;
+    private static final int REQUEST_PHOTO = 23;
+    private static final int ORANGE = Ui.ORANGE;
+    private static final int ACCENT = Ui.ACCENT;
+    private static final int LIME = Ui.LIME;
+    private static final int DANGER = Ui.DANGER;
+    private static final int PANEL = Ui.PANEL;
+    private static final int PANEL2 = Ui.PANEL2;
+    private static final int BORDER = Ui.BORDER;
+    private static final int BG = Ui.BG;
+    private static final int DIM = Ui.DIM;
+    private static final int FAINT = Ui.FAINT;
     private static final String DOCS_PREFS = "rtr_link_documents";
     private static final String DOCS_KEY = "saved_documents";
 
     private BikeBleService bike;
+    private AppSettings settings;
+    private Ui ui;
     private boolean bound;
     private boolean binding;
     private boolean showPickerWhenDiscovered;
     private boolean showingDocs;
-    private boolean showingSettings;
+    private boolean preRideShown;
+    private boolean settingsHadBike;
+    private String lastBikeLimit;
+    private ObdConnection obd;
+    private boolean showEngineData; // set when a bike sends frame 0x18, which the RTR 310 captures do not contain
     private EditText riderNameInput;
+    private EditText replyInput;
     private LinearLayout settingsDevices;
     private LinearLayout content;
+    private LinearLayout alertsCard;
+    private LinearLayout navCard;
+    private String shownAlerts = "";
+    private String shownNavigation = "";
+
+    // Bottom-navigation tabs: Dashboard (live view), Advanced (OBD + detailed screens), Settings.
+    private static final int TAB_DASHBOARD = 0, TAB_ADVANCED = 1, TAB_SETTINGS = 2;
+    private int currentTab = TAB_DASHBOARD;
+    private LinearLayout mainColumn;
+    private LinearLayout navBar;
     private TextView connectionText;
     private TextView connectionTitle;
     private TextView notificationText;
     private Button connectionAction;
     private TextView docsMessage;
     private TextView docsCount;
-    private TextView navStatusText;
     private ProgressBar transferProgress;
-    private Spinner slotSpinner;
-    private final Map<Integer, String> musicActionDrafts = new HashMap<>();
-    private EditText markerInput;
-    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private int selectedSlot = 1;
     private LinearLayout documentsContainer;
-    private final Map<String, TextView> metricValues = new HashMap<>();
-    private final Map<String, TextView> rawDataValues = new HashMap<>();
+    private final List<Reading> readings = new ArrayList<>();
     private final List<SavedDocument> documents = new ArrayList<>();
     private android.widget.FrameLayout fragmentContainer;
     private Fragment currentFragment;
+
+    /** A telemetry value on the current page. */
+    private static final class Reading {
+        final String key;
+        final TextView view;
+        Reading(String key, TextView view) { this.key = key; this.view = view; }
+    }
+
+    private final OnBackPressedCallback backCallback = new OnBackPressedCallback(false) {
+        @Override public void handleOnBackPressed() { goBack(); }
+    };
+
     private final ServiceConnection serviceConnection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder service) {
             bike = ((BikeBleService.LocalBinder) service).getService();
             bound = true;
             binding = false;
             bike.addListener(MainActivity.this);
-            refreshAll();
+            bike.refreshFeatures();
+            if (currentTab == TAB_SETTINGS && currentFragment == null) buildScreen(); else refreshAll();
         }
         @Override public void onServiceDisconnected(ComponentName name) {
             if (bike != null) bike.removeListener(MainActivity.this);
@@ -116,12 +141,16 @@ public final class MainActivity extends androidx.appcompat.app.AppCompatActivity
     };
 
     @Override protected void onCreate(Bundle state) {
-        super.onCreate(state);
-        getWindow().setStatusBarColor(Color.BLACK);
-        getWindow().setNavigationBarColor(Color.BLACK);
+        super.onCreate(null); // screens are built in code, so there is no saved view state to restore
+        getWindow().setStatusBarColor(Ui.BG);
+        getWindow().setNavigationBarColor(Color.rgb(12, 13, 16));
+        settings = new AppSettings(this);
+        ui = new Ui(this);
+        getOnBackPressedDispatcher().addCallback(this, backCallback);
         loadDocuments();
         buildScreen();
-        requestPermissionsAndStart();
+        if (settings.on(AppSettings.TUTORIAL_SEEN)) requestPermissionsAndStart();
+        else showTutorial();
     }
 
     @Override protected void onStart() {
@@ -130,6 +159,7 @@ public final class MainActivity extends androidx.appcompat.app.AppCompatActivity
     }
 
     @Override protected void onStop() {
+        if (currentTab == TAB_SETTINGS) saveSettings();
         if (bound || binding) {
             if (bike != null) bike.removeListener(this);
             unbindService(serviceConnection);
@@ -140,36 +170,67 @@ public final class MainActivity extends androidx.appcompat.app.AppCompatActivity
     }
 
     @Override protected void onDestroy() {
-        if (markerInput != null) markerInput.clearFocus();
+        if (obd != null) obd.shutdown();
         super.onDestroy();
     }
 
-    @Override public void onBackPressed() {
-        if (fragmentContainer != null && fragmentContainer.getVisibility() == View.VISIBLE) {
-            hideFragment();
-        } else if (showingDocs || showingSettings) {
-            showingDocs = false;
-            showingSettings = false;
-            buildScreen();
-            return;
-        } else {
-            super.onBackPressed();
-        }
+    void goBack() {
+        if (currentFragment != null) { hideFragment(); return; }
+        if (showingDocs) { showingDocs = false; buildScreen(); return; }
+        if (currentTab != TAB_DASHBOARD) { switchTab(TAB_DASHBOARD); return; }
+        finish();
     }
+
+    private void updateBack() { backCallback.setEnabled(currentFragment != null || showingDocs || currentTab != TAB_DASHBOARD); }
+
+    /** Switches the visible bottom-navigation tab. */
+    private void switchTab(int tab) {
+        if (tab == currentTab && currentFragment == null && !showingDocs) return;
+        if (currentTab == TAB_SETTINGS && tab != TAB_SETTINGS) saveSettings();
+        currentTab = tab;
+        showingDocs = false;
+        buildScreen();
+    }
+
+    // ---------------------------------------------------------------- permissions
 
     private void requestPermissionsAndStart() {
         List<String> required = new ArrayList<>();
         if (Build.VERSION.SDK_INT >= 31) {
-            if (checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) required.add(Manifest.permission.BLUETOOTH_SCAN);
-            if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) required.add(Manifest.permission.BLUETOOTH_CONNECT);
-        } else if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            required.add(Manifest.permission.BLUETOOTH_SCAN);
+            required.add(Manifest.permission.BLUETOOTH_CONNECT);
+        } else {
             required.add(Manifest.permission.ACCESS_FINE_LOCATION);
+            required.add(Manifest.permission.ACCESS_COARSE_LOCATION);
         }
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            required.add(Manifest.permission.POST_NOTIFICATIONS);
-        }
+        if (Build.VERSION.SDK_INT >= 33) required.add(Manifest.permission.POST_NOTIFICATIONS);
+        required.removeIf(p -> PhoneIntegration.has(this, p));
         if (required.isEmpty()) startConnectionService();
         else requestPermissions(required.toArray(new String[0]), REQUEST_PERMISSIONS);
+    }
+
+    /** Asks for what a feature needs. Everything else in the app keeps working if the rider says no. */
+    void askFor(String... permissions) {
+        List<String> missing = new ArrayList<>();
+        for (String p : permissions) if (!PhoneIntegration.has(this, p)) missing.add(p);
+        if (missing.isEmpty()) { if (bike != null) bike.refreshFeatures(); }
+        else requestPermissions(missing.toArray(new String[0]), REQUEST_FEATURE);
+    }
+
+    /** Permissions still missing for the features that are switched on. */
+    private String[] missingPermissions() {
+        Set<String> needed = new java.util.LinkedHashSet<>();
+        boolean calls = settings.on(AppSettings.SHOW_CALLS), reply = settings.on(AppSettings.AUTO_REPLY);
+        boolean control = settings.on(AppSettings.HANDLEBAR_CALLS) || settings.on(AppSettings.DND);
+        if (calls || reply || control) needed.addAll(Arrays.asList(Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG));
+        if (calls || settings.on(AppSettings.SHOW_SMS)) needed.add(Manifest.permission.READ_CONTACTS);
+        if (control) needed.add(Manifest.permission.ANSWER_PHONE_CALLS);
+        if (reply || settings.on(AppSettings.CRASH_DETECTION)) needed.add(Manifest.permission.SEND_SMS);
+        if (settings.on(AppSettings.SHOW_SMS)) needed.add(Manifest.permission.RECEIVE_SMS);
+        if (settings.on(AppSettings.SHOW_PLACE) || settings.on(AppSettings.WEATHER) || settings.on(AppSettings.CRASH_DETECTION))
+            needed.addAll(Arrays.asList(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION));
+        needed.removeIf(p -> PhoneIntegration.has(this, p));
+        return needed.toArray(new String[0]);
     }
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
@@ -177,188 +238,439 @@ public final class MainActivity extends androidx.appcompat.app.AppCompatActivity
         if (requestCode == REQUEST_PERMISSIONS) {
             if (hasPermissions()) startConnectionService();
             else showToast("Nearby devices permission is needed to connect to the bike.");
+        } else if (requestCode == REQUEST_FEATURE) {
+            boolean refused = false;
+            for (int r : results) refused |= r != PackageManager.PERMISSION_GRANTED;
+            if (refused) showToast("Some permissions were not allowed. You can change this in the phone's app settings.");
+            if (bike != null) bike.refreshFeatures();
+            if (currentFragment instanceof ScreenFragment) ((ScreenFragment) currentFragment).rebuild();
+            else if (currentTab == TAB_SETTINGS) buildScreen();
         }
     }
 
-    private boolean hasPermissions() {
-        if (Build.VERSION.SDK_INT >= 31) {
-            return checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
-                    && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
-        }
-        return Build.VERSION.SDK_INT < 23 || checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
-    }
-
-    private void startConnectionService() {
-        if (!hasPermissions()) return;
-        Intent intent = new Intent(this, BikeBleService.class);
-        if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent); else startService(intent);
-        if (!bound && !binding) {
-            binding = true;
-            bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE);
-        }
-    }
+    // ---------------------------------------------------------------- screens
 
     private void buildScreen() {
-        metricValues.clear();
-        rawDataValues.clear();
-        musicActionDrafts.clear();
+        readings.clear();
         docsMessage = null;
         settingsDevices = null;
         transferProgress = null;
         documentsContainer = null;
-        slotSpinner = null;
         docsCount = null;
+        connectionTitle = null;
+        riderNameInput = null;
+        replyInput = null;
+        alertsCard = null;
+        navCard = null;
+        shownAlerts = "";
+        shownNavigation = "";
+        if (currentFragment != null) hideFragment();
 
-        // Root layout with fragment container
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.BLACK);
+        root.setBackgroundColor(BG);
+        root.setFitsSystemWindows(true); // Android 15 and later draw behind the system bars
 
-        // Fragment container (hidden by default)
         fragmentContainer = new android.widget.FrameLayout(this);
-        fragmentContainer.setId(android.view.View.generateViewId());
+        fragmentContainer.setId(View.generateViewId());
         fragmentContainer.setVisibility(View.GONE);
-        android.widget.LinearLayout.LayoutParams fcParams = new android.widget.LinearLayout.LayoutParams(-1, -1);
-        root.addView(fragmentContainer, fcParams);
+        root.addView(fragmentContainer, new LinearLayout.LayoutParams(-1, -1));
 
-        // Main content scroll view
+        // The tabbed area: a scrolling content pane above a fixed bottom-navigation bar.
+        mainColumn = new LinearLayout(this);
+        mainColumn.setOrientation(LinearLayout.VERTICAL);
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
-        scroll.setBackgroundColor(Color.BLACK);
+        scroll.setBackgroundColor(BG);
         content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(16), dp(12), dp(16), dp(28));
+        content.setPadding(dp(14), dp(10), dp(14), dp(18));
         scroll.addView(content);
-        android.widget.LinearLayout.LayoutParams scrollParams = new android.widget.LinearLayout.LayoutParams(-1, -1);
-        root.addView(scroll, scrollParams);
-
+        mainColumn.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        navBar = buildNavBar();
+        mainColumn.addView(navBar, new LinearLayout.LayoutParams(-1, -2));
+        root.addView(mainColumn, new LinearLayout.LayoutParams(-1, -1));
         setContentView(root);
 
         if (showingDocs) buildDocsPage();
-        else if (showingSettings) buildSettingsPage();
-        else buildHomePage();
+        else switch (currentTab) {
+            case TAB_ADVANCED: buildAdvancedTab(); break;
+            case TAB_SETTINGS: buildSettingsPage(); break;
+            default: buildDashboardTab();
+        }
+        updateBack();
         refreshAll();
     }
 
-    // Fragment navigation
-    private void showFragment(Fragment fragment) {
-        if (fragmentContainer == null) return;
+    /** The three-tab bottom navigation bar, styled like the layout mockup. */
+    private LinearLayout buildNavBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setBackgroundColor(Color.rgb(12, 13, 16));
+        bar.setPadding(0, dp(7), 0, dp(9));
+        GradientDrawable topLine = new GradientDrawable();
+        topLine.setColor(Color.rgb(12, 13, 16));
+        topLine.setStroke(dp(1), BORDER);
+        bar.setBackground(topLine);
+        int[] icons = {R.drawable.ic_tab_dashboard, R.drawable.ic_tab_advanced, R.drawable.ic_tab_settings};
+        String[] labels = {"Dashboard", "Advanced", "Settings"};
+        for (int i = 0; i < labels.length; i++) {
+            final int tab = i;
+            boolean active = !showingDocs && currentTab == i;
+            int tint = active ? LIME : FAINT;
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.VERTICAL);
+            item.setGravity(Gravity.CENTER);
+            item.setPadding(0, dp(4), 0, dp(2));
+            ImageView icon = new ImageView(this);
+            icon.setImageResource(icons[i]);
+            icon.setColorFilter(tint);
+            LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(dp(22), dp(22));
+            ip.gravity = Gravity.CENTER;
+            item.addView(icon, ip);
+            TextView label = text(labels[i], 10, tint, active);
+            label.setGravity(Gravity.CENTER);
+            label.setPadding(0, dp(4), 0, 0);
+            item.addView(label);
+            item.setOnClickListener(v -> switchTab(tab));
+            bar.addView(item, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        return bar;
+    }
+
+    void showScreen(Fragment fragment) {
         currentFragment = fragment;
         FragmentTransaction ft = getSupportFragmentManager().beginTransaction();
         ft.replace(fragmentContainer.getId(), fragment);
-        ft.commit();
+        ft.commitAllowingStateLoss();
         fragmentContainer.setVisibility(View.VISIBLE);
-        content.setVisibility(View.GONE);
+        mainColumn.setVisibility(View.GONE);
+        updateBack();
     }
 
     private void hideFragment() {
-        if (fragmentContainer == null) return;
+        boolean wasDashboard = currentFragment instanceof DashboardFragment;
         FragmentTransaction ft = getSupportFragmentManager().beginTransaction();
-        if (currentFragment != null) {
-            ft.remove(currentFragment);
-            currentFragment = null;
-        }
-        ft.commit();
+        ft.remove(currentFragment);
+        currentFragment = null;
+        ft.commitAllowingStateLoss();
         fragmentContainer.setVisibility(View.GONE);
-        content.setVisibility(View.VISIBLE);
+        mainColumn.setVisibility(View.VISIBLE);
+        updateBack();
+        if (wasDashboard) buildScreen();
     }
 
-    // Fragment navigation helpers
-    private void openOtaUpdateFragment() {
-        showFragment(new OtaUpdateFragment());
-    }
+    // ---------------------------------------------------------------- tab: DASHBOARD (live view)
 
-    private void openCrashAlertConfigFragment() {
-        showFragment(new CrashAlertConfigFragment());
-    }
-
-    private void openVehicleInfoFragment() {
-        showFragment(new VehicleInfoFragment());
-    }
-
-    private void openServiceReminderFragment() {
-        showFragment(new ServiceReminderFragment());
-    }
-
-    private void openTripSummaryFragment() {
-        showFragment(new TripSummaryFragment());
-    }
-
-    private void openHelmetControlFragment() {
-        showFragment(new HelmetControlFragment());
-    }
-
-    private void openNavigationTbtFragment() {
-        showFragment(new NavigationTbtFragment());
-    }
-
-    private void openRideModeSelectorFragment() {
-        showFragment(new RideModeSelectorFragment());
-    }
-
-    private void buildHomePage() {
+    private void buildDashboardTab() {
         LinearLayout top = row();
-        TextView settings = text("⚙  Settings", 14, ORANGE, true);
-        settings.setGravity(Gravity.CENTER_VERTICAL);
-        settings.setOnClickListener(v -> openSettings());
-        top.addView(settings, new LinearLayout.LayoutParams(-2, dp(44)));
-        content.addView(top);
-        addBrandCard();
-        addConnectionCard();
-        addTelemetryGrid();
+        TextView title = text("RTR Link", 20, Color.WHITE, true);
+        top.addView(title, new LinearLayout.LayoutParams(0, dp(40), 1));
+        TextView sos = text("SOS", 14, Color.WHITE, true);
+        sos.setGravity(Gravity.CENTER);
+        sos.setBackground(ui.fill(DANGER, 18));
+        sos.setOnClickListener(v -> showScreen(new SosFragment()));
+        top.addView(sos, new LinearLayout.LayoutParams(dp(68), dp(36)));
+        LinearLayout.LayoutParams topParams = new LinearLayout.LayoutParams(-1, -2);
+        topParams.bottomMargin = dp(6);
+        content.addView(top, topParams);
 
-        addTpmsPanel();
-        addPerformancePanel();
-        addVoiceAssistPanel();
-        addCrashAlertPanel();
-        addOtaPanel();
-        addRideModePanel();
-        addVehicleInfoPanel();
-        addServiceReminderPanel();
-        addTripSummaryPanel();
-        addHelmetPanel();
-        addAdditionalTelemetry();
-          addNavigationPanel();
+        addHeroDashboard();
+
+        alertsCard = card();
+        alertsCard.setVisibility(View.GONE);
+        content.addView(alertsCard);
+        navCard = card();
+        navCard.setVisibility(View.GONE);
+        content.addView(navCard);
+
+        addSectionLabel("QUICK ACTIONS");
+        LinearLayout quick = row();
+        Button pre = button("Pre-ride check");
+        pre.setOnClickListener(v -> showScreen(new PreRideFragment()));
+        Button parked = button("Last parked");
+        parked.setOnClickListener(v -> showScreen(new ParkedFragment()));
+        quick.addView(pre, new LinearLayout.LayoutParams(0, -2, 1));
+        quick.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
+        quick.addView(parked, new LinearLayout.LayoutParams(0, -2, 1));
+        content.addView(quick);
+
+        addTiles("RIDE OVERVIEW", "speedKph:speedometer", "engineRPM:engine", "odometerKm:road", "fuelPercent:fuel", "gear:gear", "rideModeCode:mode",
+                "turnSignalCode:signal", "throttlePercent:bolt", "averageSpeedKph:chart", "zeroTo60Seconds:timer", "topSpeedKph:gauge", "sideStandStatus:stand");
+        addTiles("TRIP A AND RANGE", "tripDistanceKm:road", "tripTime:timer", "tripMileageKmpl:fuel", "cruisingRangeKm:fuel", "mileageKmpl:fuel", "averageMileageKmpl:chart", "tripFuelL:fuel");
+        addTiles("PERFORMANCE THIS RIDE", "leanAngleDeg:chart", "wheelieAngleDeg:chart", "torqueNm:bolt", "accelerationG:bolt", "maxAccelerationG:bolt", "maxDecelerationG:stand", "sessionZeroTo60:timer", "sessionZeroTo100:timer");
+        Button reset = button("Reset performance");
+        reset.setOnClickListener(v -> { if (bike != null) { bike.metrics().reset(); showToast("Performance figures reset"); } });
+        content.addView(reset);
+        addTiles("LAP TIMER", "lapNumber:timer", "lapTime:timer", "bestLapNumber:timer", "bestLapTime:timer");
+        addTiles("BIKE HEALTH", "engineTemperatureC:engine", "batteryVoltage:bolt", "frontTyrePsi:gauge", "rearTyrePsi:gauge");
+        addTiles("CONTROLS AND BIKE SETTINGS", "brakeOn:stand", "engineStopSwitch:engine", "displayBrightness:gauge", "bikeSpeedLimit:speedometer");
+        addTiles("AROUND YOU", "placeName:road", "altitudeM:chart", "weatherText:gauge");
+    }
+
+    // ---------------------------------------------------------------- tab: ADVANCED (OBD + detailed)
+
+    private void buildAdvancedTab() {
+        addBikeInfoHeader();
+
+        addSectionLabel("ENGINE AND DIAGNOSTICS");
+        ui.link(content, "Engine OBD", "Live engine data and fault codes over an ELM327", v -> showScreen(new ObdFragment()));
+        ui.link(content, "All bike data", "Every value the bike sends, live", v -> showScreen(new BikeDataFragment()));
+        ui.link(content, "Bike data log", settings.on(AppSettings.RECORD_FRAMES) ? "Records while connected" : "Off", v -> showScreen(new BikeLogFragment()));
+
+        addSectionLabel("BIKE");
+        ui.link(content, "Tyre pressure", "Live values, limits and history", v -> showScreen(new TyreFragment()));
+        ui.link(content, "Service", "Due date, history, warranty and mileage", v -> showScreen(new ServiceReminderFragment()));
+        ui.link(content, "Vehicle information", "Chassis and registration numbers", v -> showScreen(new VehicleInfoFragment()));
+
+        addSectionLabel("SAFETY");
+        ui.link(content, "Alerts", "Overspeed, fuel, side stand, breaks and more", v -> showScreen(new AlertsFragment()));
+        ui.link(content, "Crash detection", settings.on(AppSettings.CRASH_DETECTION) ? "On" : "Off", v -> showScreen(new CrashAlertConfigFragment()));
+
+        addSectionLabel("DOCUMENTS AND HELP");
         addDigiDocsLink();
-  }
+        addGap(content, 8);
+        ui.link(content, "Help", "Tutorial, owner's manual and riding tips", v -> showScreen(new HelpFragment()));
+    }
 
-    private void buildDocsPage() {
-        LinearLayout top = row();
-        Button back = button("‹  Home");
-        back.setOnClickListener(v -> { showingDocs = false; buildScreen(); });
-        top.addView(back);
-        TextView title = text("Digi Docs", 18, Color.WHITE, true);
-        title.setGravity(Gravity.CENTER);
-        top.addView(title, new LinearLayout.LayoutParams(0, dp(48), 1));
-        View spacer = new View(this);
-        top.addView(spacer, new LinearLayout.LayoutParams(dp(80), 1));
-        content.addView(top);
-        buildDocumentsSection();
+    /** One card combining the bike render, connection, and the customisable dashboard. */
+    private void addHeroDashboard() {
+        LinearLayout heroCard = card();
+
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setPadding(dp(10), dp(9), dp(10), dp(4));
+        GradientDrawable wrapBg = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] {Color.rgb(34, 36, 42), PANEL});
+        wrapBg.setCornerRadius(dp(13));
+        wrap.setBackground(wrapBg);
+
+        LinearLayout head = row();
+        LinearLayout labels = new LinearLayout(this);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        String bikeName = bike == null || bike.getPreferredName().isEmpty() ? "Apache RTR 310" : bike.getPreferredName();
+        labels.addView(text(bikeName, 16, Color.WHITE, true));
+        connectionTitle = text("● Not connected", 12, LIME, true);
+        labels.addView(connectionTitle);
+        head.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+        connectionAction = button("Connect");
+        connectionAction.setMinHeight(dp(38));
+        connectionAction.setMinimumHeight(dp(38));
+        connectionAction.setOnClickListener(v -> {
+            if (bike == null) requestPermissionsAndStart();
+            else if (bike.isConnected()) bike.disconnect();
+            else bike.reconnect();
+        });
+        head.addView(connectionAction);
+        wrap.addView(head);
+
+        ImageView bikeImage = new ImageView(this);
+        bikeImage.setImageResource(R.drawable.apache_rtr_310);
+        bikeImage.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        LinearLayout.LayoutParams imgParams = new LinearLayout.LayoutParams(-1, dp(120));
+        imgParams.topMargin = dp(2);
+        wrap.addView(bikeImage, imgParams);
+        heroCard.addView(wrap);
+
+        connectionText = text("Keep the bike nearby with ignition on.", 12, DIM, false);
+        addGap(heroCard, 8);
+        heroCard.addView(connectionText);
+        notificationText = text("No telemetry yet", 11, Color.GRAY, false);
+        heroCard.addView(notificationText);
+
+        heroCard.addView(divider());
+
+        // Customisable dashboard values, inside the same card.
+        addDashboardValue(heroCard, WidgetCustomiser.chosen(settings, 0), 46);
+        addDashboardValue(heroCard, WidgetCustomiser.chosen(settings, 1), 24);
+        heroCard.addView(divider());
+        LinearLayout columns = row();
+        columns.setGravity(Gravity.TOP);
+        for (int i = 2; i < 5; i++) {
+            LinearLayout column = new LinearLayout(this);
+            column.setOrientation(LinearLayout.VERTICAL);
+            addDashboardValue(column, WidgetCustomiser.chosen(settings, i), 18);
+            columns.addView(column, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        heroCard.addView(columns);
+        heroCard.addView(divider());
+        TextView edit = text("✎  Customise", 13, ORANGE, true);
+        edit.setGravity(Gravity.CENTER);
+        edit.setMinHeight(dp(40));
+        edit.setPadding(0, dp(6), 0, dp(2));
+        edit.setOnClickListener(v -> showScreen(new DashboardFragment()));
+        heroCard.addView(edit);
+
+        content.addView(heroCard);
+    }
+
+    /** Compact bike render with identity shown at the top of the Bike tab. */
+    private void addBikeInfoHeader() {
+        LinearLayout headerCard = card();
+        LinearLayout r = row();
+        ImageView img = new ImageView(this);
+        img.setImageResource(R.drawable.apache_rtr_310);
+        img.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        r.addView(img, new LinearLayout.LayoutParams(dp(120), dp(78)));
+        LinearLayout labels = new LinearLayout(this);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        String bikeName = bike == null || bike.getPreferredName().isEmpty() ? "Apache RTR 310" : bike.getPreferredName();
+        labels.addView(text(bikeName, 14, Color.WHITE, true));
+        String odo = bike == null ? "" : bike.getTelemetry().get("odometerKm");
+        labels.addView(text(odo == null || odo.isEmpty() ? "Connect to read odometer" : odo + " km", 12, Color.LTGRAY, false));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+        lp.leftMargin = dp(10);
+        r.addView(labels, lp);
+        headerCard.addView(r);
+        content.addView(headerCard);
+    }
+
+    private View divider() {
+        View d = new View(this);
+        d.setBackgroundColor(BORDER);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(1));
+        lp.topMargin = dp(8);
+        lp.bottomMargin = dp(8);
+        d.setLayoutParams(lp);
+        return d;
+    }
+
+    private void addDashboardValue(LinearLayout parent, String key, int size) {
+        String[] metric = WidgetCustomiser.metric(key);
+        TextView value = text("—", size, Color.WHITE, true);
+        value.setGravity(Gravity.CENTER);
+        value.setSingleLine(true);
+        bind(key, value);
+        TextView label = text((metric[1] + (metric[2].isEmpty() ? "" : " · " + metric[2])).toUpperCase(java.util.Locale.ENGLISH), 9, FAINT, true);
+        label.setGravity(Gravity.CENTER);
+        label.setLetterSpacing(0.06f);
+        label.setPadding(0, dp(2), 0, dp(2));
+        parent.addView(value);
+        parent.addView(label);
+    }
+
+    /** Each entry is "telemetry key:symbol", laid out three tiles to a row. */
+    private void addTiles(String title, String... entries) {
+        addSectionLabel(title);
+        for (int i = 0; i < entries.length; i += 3) {
+            LinearLayout tileRow = row();
+            tileRow.setGravity(Gravity.TOP);
+            for (int j = i; j < i + 3; j++) {
+                boolean leftMargin = j > i;
+                if (j >= entries.length) {
+                    LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(0, 1, 1);
+                    if (leftMargin) sp.leftMargin = dp(8);
+                    tileRow.addView(new View(this), sp);
+                    continue;
+                }
+                String[] entry = entries[j].split(":");
+                String[] metric = WidgetCustomiser.metric(entry[0]);
+                addTelemetryTile(tileRow, new String[] {metric[0], metric[1], metric[2], entry[1]}, leftMargin);
+            }
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+            params.bottomMargin = dp(8);
+            content.addView(tileRow, params);
+        }
+    }
+
+    private void bind(String key, TextView view) { readings.add(new Reading(key, view)); }
+
+    // ---------------------------------------------------------------- live updates
+
+    private void refreshAll() {
+        if (bike == null) return;
+        boolean connected = bike.isConnected();
+        if (connectionTitle != null) {
+            boolean stale = bike.isLinkStale();
+            connectionTitle.setText("● " + (!connected ? "Not connected" : stale ? "Connected, no data" : "Connected"));
+            connectionTitle.setTextColor(connected && !stale ? LIME : Color.GRAY);
+            connectionText.setText(stale ? "The bike stopped sending data. If this stays, disconnect and connect again." : bike.getConnectionMessage());
+            notificationText.setText(bike.getNotificationCount() + " notifications received");
+            connectionAction.setText(connected ? "Disconnect" : "Connect");
+        }
+        Map<String, String> values = bike.getTelemetry();
+        if (!showEngineData && values.containsKey("engineLoadPercent")) {
+            showEngineData = true;
+            if (currentFragment == null && !showingDocs && currentTab != TAB_SETTINGS) { buildScreen(); return; }
+        }
+        String limit = connected ? values.get("bikeSpeedLimit") : null;
+        if (limit != null && lastBikeLimit != null && !limit.equals(lastBikeLimit)) showToast("Speed limit on the bike: " + BikeFields.value(values, "bikeSpeedLimit"));
+        lastBikeLimit = limit;
+        for (Reading r : readings) r.view.setText(WidgetCustomiser.format(values, r.key));
+        refreshAlerts();
+        refreshNavigation();
+        refreshDocumentsMessage();
+        if (!connected) preRideShown = false;
+        else if (!preRideShown && currentFragment == null && !showingDocs && currentTab != TAB_SETTINGS) {
+            preRideShown = true;
+            if (settings.on(AppSettings.PRE_RIDE) && AlertsEngine.number(values, "speedKph", 0) == 0) showScreen(new PreRideFragment());
+        }
+    }
+
+    private void refreshAlerts() {
+        if (alertsCard == null) return;
+        List<AlertsEngine.Alert> active = bike.isConnected() ? bike.alerts().active() : Collections.emptyList();
+        StringBuilder key = new StringBuilder();
+        for (AlertsEngine.Alert a : active) key.append(a.title).append(a.detail);
+        if (shownAlerts.contentEquals(key)) return;
+        shownAlerts = key.toString();
+        alertsCard.removeAllViews();
+        alertsCard.setVisibility(active.isEmpty() ? View.GONE : View.VISIBLE);
+        for (AlertsEngine.Alert a : active) {
+            alertsCard.addView(text("⚠  " + a.title, 16, a.urgent ? Color.rgb(255, 110, 90) : ORANGE, true));
+            ui.note(alertsCard, a.detail);
+        }
+    }
+
+    private void refreshNavigation() {
+        if (navCard == null) return;
+        Map<String, String> data = bike.getNavigationData();
+        String key = data.toString();
+        if (shownNavigation.equals(key)) return;
+        shownNavigation = key;
+        navCard.removeAllViews();
+        navCard.setVisibility(data.isEmpty() ? View.GONE : View.VISIBLE);
+        if (data.isEmpty()) return;
+        navCard.addView(text(data.get("navTurn") + " in " + data.get("navDistance"), 18, Color.WHITE, true));
+        String road = data.get("navRoad");
+        if (road != null && !road.isEmpty()) navCard.addView(text(road, 14, LIME, true));
+        ui.note(navCard, data.get("navState") + " · " + data.get("navRemaining") + " and " + data.get("navMinutes") + " min left");
+    }
+
+    @Override public void onBikeUpdated() { refreshAll(); }
+    @Override public void onDevicesUpdated() {
+        renderSettingsDevices();
+        if (showPickerWhenDiscovered && bike != null && !bike.getDevices().isEmpty()) {
+            showPickerWhenDiscovered = false;
+            showBikePicker();
+        }
+    }
+    @Override public void onTransferUpdated() { refreshDocumentsMessage(); }
+
+    // ---------------------------------------------------------------- settings
+
+    private void saveSettings() {
+        if (replyInput != null) settings.set(AppSettings.AUTO_REPLY_TEXT, replyInput.getText().toString().trim());
+        if (bike == null) return;
+        // The field stays empty when the page was drawn before the service was ready, so it must not be saved then.
+        if (riderNameInput != null && settingsHadBike) bike.setRiderName(riderNameInput.getText().toString());
+        bike.refreshFeatures();
     }
 
     private void buildSettingsPage() {
+        settingsHadBike = bike != null;
         LinearLayout top = row();
-        TextView back = text("‹  Back", 14, ORANGE, true);
-        back.setGravity(Gravity.CENTER_VERTICAL);
-        back.setOnClickListener(v -> { showingSettings = false; buildScreen(); });
-        top.addView(back, new LinearLayout.LayoutParams(dp(80), dp(48)));
-        TextView title = text("Settings", 18, Color.WHITE, true);
-        title.setGravity(Gravity.CENTER);
-        top.addView(title, new LinearLayout.LayoutParams(0, dp(48), 1));
-        TextView save = text("Save", 14, ORANGE, true);
-        save.setGravity(Gravity.CENTER | Gravity.RIGHT);
-        save.setOnClickListener(v -> {
-            if (bike != null) {
-                if (riderNameInput != null) bike.setRiderName(riderNameInput.getText().toString());
-                for (Map.Entry<Integer, String> entry : musicActionDrafts.entrySet()) {
-                    bike.setMusicAction(entry.getKey(), entry.getValue());
-                }
-            }
-            showingSettings = false;
-            buildScreen();
-        });
-        top.addView(save, new LinearLayout.LayoutParams(dp(60), dp(48)));
+        TextView title = text("Settings", 20, Color.WHITE, true);
+        top.addView(title, new LinearLayout.LayoutParams(0, dp(44), 1));
         content.addView(top);
+
+        String[] missing = missingPermissions();
+        if (missing.length > 0) {
+            LinearLayout allow = card();
+            allow.addView(text("Some features need permission", 15, ORANGE, true));
+            ui.note(allow, "Calls, contacts, SMS and location are only used for the features you switch on below.");
+            ui.button(allow, "Allow", v -> askFor(missing));
+            content.addView(allow);
+        }
 
         addSectionLabel("BIKE");
         LinearLayout bikeCard = card();
@@ -415,196 +727,54 @@ public final class MainActivity extends androidx.appcompat.app.AppCompatActivity
         musicCard.addView(musicNote, musicNoteParams);
         content.addView(musicCard);
 
+
+        addSectionLabel("CONNECTION");
+        LinearLayout link = card();
+        toggle(link, AppSettings.AUTO_CONNECT, "Connect automatically", "When off, use the Connect button on the home page.");
+        toggle(link, AppSettings.START_ON_BOOT, "Start after the phone restarts", null);
+        toggle(link, AppSettings.PRE_RIDE, "Show pre-ride check on connect", null);
+        content.addView(link);
+
+        addSectionLabel("CALLS AND MESSAGES");
+        LinearLayout phone = card();
+        toggle(phone, AppSettings.SHOW_CALLS, "Caller name on the bike", null,
+                Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_CONTACTS);
+        toggle(phone, AppSettings.HANDLEBAR_CALLS, "Answer or reject from the handlebar", null,
+                Manifest.permission.READ_PHONE_STATE, Manifest.permission.ANSWER_PHONE_CALLS);
+        toggle(phone, AppSettings.DND, "Do not disturb", "Rejects calls while you ride.",
+                Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG, Manifest.permission.ANSWER_PHONE_CALLS);
+        toggle(phone, AppSettings.AUTO_REPLY, "Auto-reply by SMS", "Sent to callers you miss or reject while riding, at most once every 10 minutes per number. Your operator may charge for SMS.",
+                Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG, Manifest.permission.SEND_SMS);
+        replyInput = ui.input(phone, "Auto-reply message", settings.text(AppSettings.AUTO_REPLY_TEXT, AppSettings.DEFAULT_REPLY));
+        toggle(phone, AppSettings.SHOW_SMS, "SMS sender on the bike", "Only the sender is shown, never the message.",
+                Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_CONTACTS);
+        content.addView(phone);
+
+        addSectionLabel("BIKE DISPLAY");
+        LinearLayout display = card();
+        ui.toggle(display, "Song details", "Needs notification access.", settings.on(AppSettings.SHOW_MUSIC), on -> {
+            settings.set(AppSettings.SHOW_MUSIC, on);
+            if (on && !hasNotificationAccess()) openNotificationAccessSettings();
+        });
+        toggle(display, AppSettings.SHOW_PLACE, "Place name", "Shows the area you are in when no route is active.",
+                Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION);
+        toggle(display, AppSettings.WEATHER, "Weather on the home page", "Sends your position, rounded to about 1 km, to open-meteo.com.",
+                Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION);
+        content.addView(display);
+
         addSectionLabel("TURN-BY-TURN NAVIGATION");
-        LinearLayout navCard = card();
-        TextView navDesc = text("Read Google Maps navigation notifications and send turn instructions to the bike display via BLE. Requires \"Notification access\" permission.", 13, Color.LTGRAY, false);
-        navCard.addView(navDesc);
-
-        // Notification access status
-        navStatusText = text("Checking notification access...", 13, ORANGE, false);
-        navCard.addView(navStatusText);
-        updateNavPermissionStatus();
-
-        // Toggle switch
-        android.widget.Switch navSwitch = new android.widget.Switch(this);
-        navSwitch.setText("Enable navigation to bike");
-        navSwitch.setTextColor(Color.WHITE);
-        navSwitch.setTextSize(15);
-        SharedPreferences prefs = getSharedPreferences("rtr_link_settings", MODE_PRIVATE);
-        boolean navEnabled = prefs.getBoolean("pref_nav_enabled", false);
-        navSwitch.setChecked(navEnabled);
-        navSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            prefs.edit().putBoolean("pref_nav_enabled", isChecked).apply();
-            if (isChecked) openNotificationAccessSettings();
-            else Toast.makeText(this, "Navigation disabled", Toast.LENGTH_SHORT).show();
-            updateNavPermissionStatus();
+        LinearLayout nav = card();
+        boolean access = hasNotificationAccess();
+        nav.addView(text(access ? "Notification access is on" : "Notification access is off", 13, access ? LIME : ORANGE, true));
+        ui.toggle(nav, "Send Google Maps turns to the bike", "Works with Google Maps in English.", settings.on(AppSettings.NAV_ENABLED), on -> {
+            settings.set(AppSettings.NAV_ENABLED, on);
+            if (on && !hasNotificationAccess()) openNotificationAccessSettings();
         });
-        LinearLayout.LayoutParams switchParams = new LinearLayout.LayoutParams(-1, -2);
-        switchParams.topMargin = dp(12);
-        switchParams.bottomMargin = dp(8);
-        navCard.addView(navSwitch, switchParams);
-
-        Button checkPerm = button("Open Notification Access Settings");
-        checkPerm.setOnClickListener(v -> openNotificationAccessSettings());
-        navCard.addView(checkPerm);
-
-        // Debug: Force check listener status
-        Button debugListenerBtn = button("Debug: Check Listener Status");
-        debugListenerBtn.setOnClickListener(v -> debugNavListener());
-        navCard.addView(debugListenerBtn);
-
-        TextView navNote = text("When enabled, start navigation in Google Maps. Turn instructions (distance, direction) will appear on the bike cluster. The bike must be connected via BLE.", 12, Color.LTGRAY, false);
-        navCard.addView(navNote);
-
-        // ========== PICTOGRAM MAPPING TEST PANEL (Frame 0x4E) ==========
-        // Core Frame 0x4E navigation codes from TVS Connect APK (getPictogramForU725)
-        // 0=OFF, 1=STRAIGHT, 2=SLIGHT_RIGHT, 3=TURN_RIGHT, 4=SHARP_RIGHT,
-        // 5=SLIGHT_LEFT, 6=TURN_LEFT, 7=SHARP_LEFT, 8=U_TURN, 9=U_TURN_LEFT,
-        // 10=ROUNDABOUT, 11=ROUNDABOUT_LEFT, 12=KEEP_RIGHT, 13=KEEP_LEFT, 14=ARRIVED
-
-        addSectionLabel("TEST: PICTOGRAM CODES (Frame 0x4E) — Core Navigation");
-
-        // Distance inputs row (shared for all test buttons)
-        LinearLayout distRow = row();
-        distRow.setPadding(dp(8), dp(4), dp(8), dp(4));
-        final EditText distManeuverInput = new EditText(this);
-        distManeuverInput.setHint("Dist to Turn (m)");
-        distManeuverInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-        distManeuverInput.setText("150");
-        styleInput(distManeuverInput);
-        distRow.addView(distManeuverInput, new LinearLayout.LayoutParams(0, dp(48), 1));
-
-        final EditText remDistInput = new EditText(this);
-        remDistInput.setHint("Rem Distance (m)");
-        remDistInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-        remDistInput.setText("5000");
-        styleInput(remDistInput);
-        distRow.addView(remDistInput, new LinearLayout.LayoutParams(0, dp(48), 1));
-
-        final EditText remTimeInput = new EditText(this);
-        remTimeInput.setHint("Rem Time (min)");
-        remTimeInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-        remTimeInput.setText("30");
-        styleInput(remTimeInput);
-        distRow.addView(remTimeInput, new LinearLayout.LayoutParams(0, dp(48), 1));
-        navCard.addView(distRow);
-
-        // Button row: SEND DEST, CLEAR, SHOW SAVED
-        LinearLayout btnRow = row();
-        btnRow.setPadding(dp(8), dp(4), dp(8), dp(4));
-
-        Button destBtn = button("Send Destination (0x5C)");
-        destBtn.setOnClickListener(v -> {
-            if (bike == null || !bike.isConnected()) { showToast("Bike not connected"); return; }
-            byte[] frame = BikeProtocol.navigationDestinationFrame("Test Dest");
-            bike.sendFrameDirect(frame, "test_dest_0x5C");
-            showToast("Sent destination frame (0x5C)");
-        });
-        btnRow.addView(destBtn, new LinearLayout.LayoutParams(0, dp(44), 1));
-
-        Button clearBtn = button("Send Clear (OFF)");
-        clearBtn.setOnClickListener(v -> {
-            if (bike == null || !bike.isConnected()) { showToast("Bike not connected"); return; }
-            byte[] frame = BikeProtocol.buildNavigationFrame(false, 0, 0, 0, 0);
-            bike.sendFrameDirect(frame, "test_clear_OFF");
-            showToast("Sent CLEAR frame (pictogram=0)");
-        });
-        btnRow.addView(clearBtn, new LinearLayout.LayoutParams(0, dp(44), 1));
-
-        Button showBtn = button("SHOW SAVED");
-        showBtn.setOnClickListener(v -> showSavedMappings());
-        btnRow.addView(showBtn, new LinearLayout.LayoutParams(0, dp(44), 1));
-        navCard.addView(btnRow);
-
-        // Note about known cluster behavior
-        TextView noteText = text("* Cluster quirks: Code 7→STRAIGHT, Codes 2↔5 swapped (2=LEFT, 5=RIGHT), Code 1=hook↙, Code 4=hook↘", 10, LIME, false);
-        noteText.setPadding(dp(8), 0, dp(8), dp(8));
-        navCard.addView(noteText);
-
-        // ========== CORE PICTOGRAM CODES (0-14) AS VERTICAL BUTTONS ==========
-        // Frame 0x4E standard navigation pictogram codes from APK
-        final int[] corePictogramCodes = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14};
-
-        final String[] coreCodeDescriptions = {
-            "0   — OFF / Clear Navigation",
-            "1   — STRAIGHT (hook ↙ sharp left) *",
-            "2   — SLIGHT_RIGHT (spec) → shows LEFT on cluster *",
-            "3   — TURN_RIGHT (↘)",
-            "4   — SHARP_RIGHT (hook ↘)",
-            "5   — SLIGHT_LEFT (spec) → shows RIGHT on cluster *",
-            "6   — TURN_LEFT (↙)",
-            "7   — SHARP_LEFT → displays as STRAIGHT *",
-            "8   — U_TURN",
-            "9   — U_TURN_LEFT",
-            "10  — ROUNDABOUT",
-            "11  — ROUNDABOUT_LEFT",
-            "12  — KEEP_RIGHT",
-            "13  — KEEP_LEFT",
-            "14  — ARRIVED / Destination"
-        };
-
-        addSectionLabel("CORE PICTOGRAM CODES (0–14) — Tap to test on cluster");
-        ScrollView pictoScroll = new ScrollView(this);
-        pictoScroll.setFillViewport(true);
-        LinearLayout pictoContainer = new LinearLayout(this);
-        pictoContainer.setOrientation(LinearLayout.VERTICAL);
-        pictoContainer.setPadding(dp(8), dp(8), dp(8), dp(8));
-        pictoScroll.addView(pictoContainer);
-
-        for (int i = 0; i < corePictogramCodes.length; i++) {
-            final int code = corePictogramCodes[i];
-            final String desc = coreCodeDescriptions[i];
-            Button b = button("Code " + code + "  —  " + desc);
-            b.setTextSize(11);
-            b.setMinHeight(dp(36));
-            b.setMinimumHeight(dp(36));
-            b.setPadding(dp(8), dp(4), dp(8), dp(4));
-            b.setOnClickListener(v -> {
-                if (bike == null || !bike.isConnected()) {
-                    showToast("Bike not connected");
-                    return;
-                }
-                try {
-                    int distManeuver = Integer.parseInt(distManeuverInput.getText().toString().trim());
-                    int remainingDist = Integer.parseInt(remDistInput.getText().toString().trim());
-                    int remainingTimeMin = Integer.parseInt(remTimeInput.getText().toString().trim());
-                    int remainingTimeSec = remainingTimeMin * 60;
-
-                    // Send Frame 0x4E with this pictogram code
-                    byte[] frame = BikeProtocol.buildNavigationFrame(true, code, distManeuver, remainingDist, remainingTimeSec / 60);
-                    bike.sendFrameDirect(frame, "test_0x4E_code" + code);
-
-                    // Also send destination frame
-                    byte[] destFrame = BikeProtocol.navigationDestinationFrame("Test " + code);
-                    bike.sendFrameDirect(destFrame, "test_dest_0x5C");
-
-                    showToast("Sent 0x4E code=" + code + " (" + desc.split("—")[1].trim() + ")");
-                    Log.i("RTR Link Test", "TEST_PICTOGRAM: code=" + code + " desc=" + desc);
-                } catch (NumberFormatException e) {
-                    showToast("Invalid number input");
-                }
-            });
-            pictoContainer.addView(b);
-        }
-
-        LinearLayout.LayoutParams scrollParams = new LinearLayout.LayoutParams(-1, dp(400));
-        scrollParams.bottomMargin = dp(12);
-        navCard.addView(pictoScroll, scrollParams);
-
-        // Destination frame button
-        LinearLayout destRow = row();
-        Button quickDest = button("Send Destination Frame (0x5C)");
-        quickDest.setOnClickListener(v -> {
-            if (bike != null && bike.isConnected()) {
-                byte[] frame = BikeProtocol.navigationDestinationFrame("Test Dest");
-                bike.sendFrameDirect(frame, "test_dest_0x5C");
-                showToast("Sent destination frame (0x5C)");
-            } else { showToast("Bike not connected"); }
-        });
-        destRow.addView(quickDest, new LinearLayout.LayoutParams(0, dp(44), 1));
-        navCard.addView(destRow);
-
-        content.addView(navCard);
+        ui.button(nav, "Open notification access", v -> openNotificationAccessSettings());
+        ui.note(nav, "If Android says the setting is restricted, open the phone's app settings for RTR Link, tap the three dots and allow restricted settings.");
+        ui.button(nav, "Navigation diagnostics", v -> showNavDiagnostics());
+        ui.button(nav, "Test an arrow on the bike", v -> chooseArrowTest());
+        content.addView(nav);
 
         if (bike != null) {
             addSectionLabel("SESSION LOG");
@@ -614,6 +784,264 @@ public final class MainActivity extends androidx.appcompat.app.AppCompatActivity
         }
         renderSettingsDevices();
     }
+
+    private void toggle(LinearLayout parent, String key, String label, String detail, String... permissions) {
+        ui.toggle(parent, label, detail, settings.on(key), on -> {
+            settings.set(key, on);
+            if (on && permissions.length > 0) askFor(permissions);
+            else if (bike != null) bike.refreshFeatures();
+        });
+    }
+
+    private boolean hasNotificationAccess() {
+        String enabled = Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners");
+        return enabled != null && enabled.contains(getPackageName() + "/");
+    }
+
+    /** Shows why Google Maps turns are or aren't reaching the bike. */
+    private void showNavDiagnostics() {
+        StringBuilder s = new StringBuilder();
+        boolean access = hasNotificationAccess();
+        s.append("Notification access: ").append(access ? "GRANTED" : "NOT GRANTED").append("\n");
+        if (!access) s.append("\nAndroid has not given RTR Link permission to read notifications, so no Google Maps turn can be seen. Tap \"Open notification access\" and enable RTR Link.\n");
+        NavNotificationListener nav = BikeBleService.getNavListener();
+        s.append("Listener running: ").append(nav != null ? "yes" : "no").append("\n\n");
+        if (nav != null) s.append(nav.debugSnapshot());
+        else if (access) s.append("The notification listener has not started. Toggle notification access off and on, or restart the phone.");
+        new AlertDialog.Builder(this).setTitle("Navigation diagnostics")
+                .setMessage(s.toString())
+                .setPositiveButton("Refresh", (d, w) -> showNavDiagnostics())
+                .setNeutralButton("Copy", (d, w) -> {
+                    android.content.ClipboardManager c = (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (c != null) c.setPrimaryClip(android.content.ClipData.newPlainText("RTR Link navigation", s.toString()));
+                    showToast("Copied");
+                })
+                .setNegativeButton("Close", null).show();
+    }
+
+    /** Sends one arrow so the rider can compare it with the cluster. */
+    private void chooseArrowTest() {
+        BikeProtocol.Maneuver[] all = BikeProtocol.Maneuver.values();
+        String[] labels = new String[all.length + 1];
+        for (int i = 0; i < all.length; i++) labels[i] = all[i].label + "  (" + all[i].code + ")";
+        labels[all.length] = "Clear the display";
+        new AlertDialog.Builder(this).setTitle("Send which arrow?").setItems(labels, (d, which) -> {
+            if (bike == null || !bike.isConnected()) { showToast("Connect to the bike first"); return; }
+            byte[] frame = which == all.length ? BikeProtocol.navigationFrame(BikeProtocol.NavState.CLEAR, null, 0, 0, 0)
+                    : BikeProtocol.navigationFrame(BikeProtocol.NavState.ACTIVE, all[which], 150, 5000, 30);
+            bike.sendFrameDirect(frame, "arrow_test_0x4E");
+            showToast("Sent: " + labels[which]);
+            chooseArrowTest();
+        }).setNegativeButton("Close", null).show();
+    }
+
+    // ---------------------------------------------------------------- tutorial
+
+    private static final String[][] TUTORIAL = {
+            {"Welcome to RTR Link", "This app connects to your RTR 310 by Bluetooth. Turn the ignition on and keep the phone near the bike.\n\nClose TVS Connect first. The bike talks to one app at a time."},
+            {"On the bike's display", "RTR Link shows the caller, the song, the place you are in and Google Maps turns. Choose what you want in Settings."},
+            {"On your phone", "The home page shows live data. Tap Customise to choose the five readings at the top. Tap Tools for tyres, service, parking and documents."},
+            {"Stay safe", "Set everything up before you ride. Alerts and crash detection are helpers and can fail. Always trust the bike's own warnings."}};
+
+    void showTutorial() { showTutorial(0); }
+
+    private void showTutorial(int page) {
+        boolean last = page == TUTORIAL.length - 1;
+        new AlertDialog.Builder(this).setTitle(TUTORIAL[page][0]).setMessage(TUTORIAL[page][1]).setCancelable(false)
+                .setNegativeButton(last ? null : "Skip", (d, w) -> endTutorial())
+                .setPositiveButton(last ? "Start" : "Next", (d, w) -> { if (last) endTutorial(); else showTutorial(page + 1); })
+                .show();
+    }
+
+    private void endTutorial() {
+        settings.set(AppSettings.TUTORIAL_SEEN, true);
+        promptRiderNameThenPermissions();
+    }
+
+    /** First run: ask the rider's name, save it, then request every permission the app can use. */
+    private void promptRiderNameThenPermissions() {
+        final EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setHint("Your name");
+        input.setHintTextColor(Color.GRAY);
+        input.setTextColor(Color.WHITE);
+        input.setTextSize(16);
+        String current = getSharedPreferences(AppSettings.FILE, MODE_PRIVATE).getString("rider_name", "");
+        if (!current.isEmpty() && !"Rider".equals(current)) input.setText(current);
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setPadding(dp(24), dp(8), dp(24), dp(0));
+        wrap.addView(input, new LinearLayout.LayoutParams(-1, -2));
+        new AlertDialog.Builder(this)
+                .setTitle("What's your name, rider?")
+                .setMessage("It appears on the bike's display and in the welcome message. You can change it any time in Settings.")
+                .setView(wrap)
+                .setCancelable(false)
+                .setPositiveButton("Continue", (d, w) -> {
+                    String name = input.getText().toString().trim();
+                    if (name.isEmpty()) name = "Rider";
+                    getSharedPreferences(AppSettings.FILE, MODE_PRIVATE).edit().putString("rider_name", name).apply();
+                    if (bike != null) bike.setRiderName(name);
+                    requestAllPermissionsAndStart();
+                })
+                .show();
+    }
+
+    /** Requests the full set of permissions the app's features can use, in one prompt. */
+    private void requestAllPermissionsAndStart() {
+        List<String> all = new ArrayList<>();
+        if (Build.VERSION.SDK_INT >= 31) {
+            all.add(Manifest.permission.BLUETOOTH_SCAN);
+            all.add(Manifest.permission.BLUETOOTH_CONNECT);
+        }
+        if (Build.VERSION.SDK_INT >= 33) all.add(Manifest.permission.POST_NOTIFICATIONS);
+        all.add(Manifest.permission.ACCESS_FINE_LOCATION);
+        all.add(Manifest.permission.ACCESS_COARSE_LOCATION);
+        all.add(Manifest.permission.READ_PHONE_STATE);
+        all.add(Manifest.permission.READ_CALL_LOG);
+        all.add(Manifest.permission.READ_CONTACTS);
+        all.add(Manifest.permission.ANSWER_PHONE_CALLS);
+        all.add(Manifest.permission.SEND_SMS);
+        all.add(Manifest.permission.RECEIVE_SMS);
+        all.removeIf(p -> PhoneIntegration.has(this, p));
+        if (all.isEmpty()) startConnectionService();
+        else requestPermissions(all.toArray(new String[0]), REQUEST_PERMISSIONS);
+    }
+
+    // ---------------------------------------------------------------- documents
+
+    private void buildDocsPage() {
+        LinearLayout top = row();
+        TextView back = text("‹  Back", 14, ORANGE, true);
+        back.setGravity(Gravity.CENTER_VERTICAL);
+        back.setOnClickListener(v -> { showingDocs = false; buildScreen(); });
+        top.addView(back, new LinearLayout.LayoutParams(dp(90), dp(44)));
+        TextView title = text("Digi Docs", 18, Color.WHITE, true);
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        top.addView(title, new LinearLayout.LayoutParams(0, dp(44), 1));
+        content.addView(top);
+        buildDocumentsSection();
+    }
+
+    private void buildDocumentsSection() {
+        addSectionLabel("DOCUMENT");
+        LinearLayout documentCard = card();
+        TextView explainer = text("Choose a photo for the bike display. It is resized to the 5:3 transfer canvas.", 12, DIM, false);
+        documentCard.addView(explainer);
+        ui.button(documentCard, "Choose document image", v -> chooseImage());
+        ui.button(documentCard, "Take a photo", v -> takePhoto());
+        content.addView(documentCard);
+
+        addSectionLabel("BIKE TRANSFER");
+        LinearLayout transferCard = card();
+        transferCard.addView(text("Connect the bike, turn the ignition on and stay still. Choose a slot, then tap Send on a saved document.", 12, Color.LTGRAY, false));
+        transferCard.addView(text("SLOT", 10, FAINT, true));
+        LinearLayout slotRow = row();
+        final TextView[] pills = new TextView[3];
+        for (int i = 0; i < 3; i++) {
+            final int slot = i + 1;
+            TextView pill = text("Slot " + slot, 13, Color.WHITE, true);
+            pill.setGravity(Gravity.CENTER);
+            pill.setMinHeight(dp(42));
+            styleSlotPill(pill, slot == selectedSlot);
+            pill.setOnClickListener(v -> {
+                selectedSlot = slot;
+                for (int j = 0; j < 3; j++) styleSlotPill(pills[j], (j + 1) == selectedSlot);
+            });
+            pills[i] = pill;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+            if (i > 0) lp.leftMargin = dp(8);
+            slotRow.addView(pill, lp);
+        }
+        LinearLayout.LayoutParams slotRowParams = new LinearLayout.LayoutParams(-1, -2);
+        slotRowParams.topMargin = dp(6);
+        slotRowParams.bottomMargin = dp(4);
+        transferCard.addView(slotRow, slotRowParams);
+        transferProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        transferProgress.setMax(100);
+        transferProgress.setVisibility(View.GONE);
+        transferCard.addView(transferProgress, new LinearLayout.LayoutParams(-1, dp(6)));
+        docsMessage = text("", 12, DIM, false);
+        transferCard.addView(docsMessage);
+        ui.button(transferCard, "Delete this slot from the bike", v -> confirmDeleteFromBike());
+        content.addView(transferCard);
+
+        addSectionLabel("SAVED DOCUMENTS");
+        LinearLayout savedCard = card();
+        documentsContainer = new LinearLayout(this);
+        documentsContainer.setOrientation(LinearLayout.VERTICAL);
+        savedCard.addView(documentsContainer);
+        content.addView(savedCard);
+        refreshDocuments();
+    }
+
+
+    private File photoFile() { return new File(new File(getCacheDir(), "camera"), "document.jpg"); }
+    private Uri photoUri() { return FileProvider.getUriForFile(this, getPackageName() + ".files", photoFile()); }
+
+    private void takePhoto() {
+        try {
+            File folder = photoFile().getParentFile();
+            if (folder != null && !folder.exists() && !folder.mkdirs()) throw new IllegalStateException("no space");
+            Intent intent = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE)
+                    .putExtra(android.provider.MediaStore.EXTRA_OUTPUT, photoUri())
+                    .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivityForResult(intent, REQUEST_PHOTO);
+        } catch (RuntimeException e) { showToast("Could not open the camera"); }
+    }
+
+    private void confirmDeleteFromBike() {
+        if (bike == null) { showToast("Connect to the bike first"); return; }
+        int slot = selectedSlot;
+        new AlertDialog.Builder(this).setTitle("Delete slot " + slot + " from the bike?")
+                .setMessage("The document is removed from the bike's display. Copies on this phone stay.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Delete", (d, w) -> { if (bike != null) bike.deleteFromBike(slot, "Document " + slot); }).show();
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK) return;
+        if (requestCode == REQUEST_PHOTO) { cropDocument(photoUri(), "Document"); return; }
+        if (data == null || data.getData() == null) return;
+        if (requestCode == REQUEST_IMAGE) cropDocument(data.getData(), queryDisplayName(data.getData()));
+        else if (requestCode == HelpFragment.PICK_MANUAL && currentFragment instanceof HelpFragment) ((HelpFragment) currentFragment).onManualPicked(data.getData());
+    }
+
+    private void cropDocument(Uri uri, String suggested) {
+        try {
+            Bitmap bitmap = decodeImage(uri);
+            if (bitmap == null) throw new IllegalArgumentException("Image could not be decoded");
+            String dotName = suggested.lastIndexOf('.') > 0 ? suggested.substring(0, suggested.lastIndexOf('.')) : suggested;
+            EditText name = new EditText(this);
+            name.setText(dotName);
+            name.setSingleLine(true);
+            CropImageView crop = new CropImageView(bitmap);
+            LinearLayout form = new LinearLayout(this);
+            form.setOrientation(LinearLayout.VERTICAL);
+            form.setPadding(dp(20), dp(4), dp(20), dp(12));
+            form.addView(text("Fit the document inside the 5:3 frame. Pinch to zoom and drag to position it.", 12, Color.LTGRAY, false));
+            LinearLayout.LayoutParams cropParams = new LinearLayout.LayoutParams(-1, -2);
+            cropParams.topMargin = dp(12);
+            cropParams.bottomMargin = dp(12);
+            form.addView(crop, cropParams);
+            form.addView(name, new LinearLayout.LayoutParams(-1, dp(50)));
+            AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Crop bike document")
+                    .setView(form).setNegativeButton("Cancel", (d, w) -> bitmap.recycle())
+                    .setPositiveButton("Save cropped document", null).create();
+            dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                try {
+                    Bitmap cropped = crop.createCroppedBitmap();
+                    if (!bitmap.isRecycled()) bitmap.recycle();
+                    saveDocument(cropped, name.getText().toString());
+                    dialog.dismiss();
+                } catch (Exception e) { showToast("Could not crop image: " + e.getMessage()); }
+            }));
+            dialog.show();
+        } catch (Exception e) { showToast("Could not open image: " + e.getMessage()); }
+        finally { photoFile().delete(); } // the full photo is not kept, only the cropped copy
+    }
+
+    // ---------------------------------------------------------------- helpers
 
     private View emptyDpadCell() {
         View spacer = new View(this);
@@ -639,7 +1067,6 @@ public final class MainActivity extends androidx.appcompat.app.AppCompatActivity
 
     private View musicActionTile(int command, String title, String icon, String defaultAction) {
         String action = bike == null ? defaultAction : bike.getMusicAction(command);
-        musicActionDrafts.put(command, action);
         LinearLayout tile = new LinearLayout(this);
         tile.setOrientation(LinearLayout.VERTICAL);
         tile.setGravity(Gravity.CENTER);
@@ -663,7 +1090,6 @@ public final class MainActivity extends androidx.appcompat.app.AppCompatActivity
                     .setTitle(title + " action")
                     .setItems(labels, (dialog, which) -> {
                         String selected = values[which];
-                        musicActionDrafts.put(command, selected);
                         if (bike != null) bike.setMusicAction(command, selected);
                         actionLabel.setText(musicActionLabel(selected));
                     })
@@ -738,953 +1164,44 @@ public final class MainActivity extends androidx.appcompat.app.AppCompatActivity
         content.addView(brand, params);
     }
 
-    private void addConnectionCard() {
-        LinearLayout statusCard = card();
-        LinearLayout titleRow = row();
-        TextView icon = text("◉", 18, LIME, true);
-        titleRow.addView(icon);
-        connectionTitle = text("Not connected", 16, Color.WHITE, true);
-        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, dp(32), 1);
-        titleParams.leftMargin = dp(8);
-        titleRow.addView(connectionTitle, titleParams);
-        connectionAction = button("Disconnect");
-        connectionAction.setVisibility(View.GONE);
-        connectionAction.setOnClickListener(v -> { if (bike != null) bike.disconnect(); });
-        titleRow.addView(connectionAction);
-        statusCard.addView(titleRow);
-        connectionText = text("Keep the bike nearby with ignition on.", 13, Color.LTGRAY, false);
-        addGap(statusCard, 4);
-        statusCard.addView(connectionText);
-        notificationText = text("No telemetry yet", 11, Color.GRAY, false);
-        LinearLayout.LayoutParams noteParams = new LinearLayout.LayoutParams(-1, -2);
-        noteParams.topMargin = dp(6);
-        statusCard.addView(notificationText, noteParams);
-        content.addView(statusCard);
-    }
-
-    private void addTelemetryGrid() {
-        addSectionLabel("RIDE OVERVIEW");
-        String[][] tiles = {
-                {"speedKph", "Speed", "km/h", "speedometer"}, {"engineRPM", "Engine", "rpm", "engine"},
-                {"odometerKm", "Odometer", "km", "road"}, {"fuelPercent", "Fuel", "%", "fuel"},
-                {"gear", "Gear", "", "gear"}, {"rideModeCode", "Riding mode", "", "mode"},
-                {"turnSignalCode", "Indicators", "", "signal"}, {"throttlePercent", "Throttle", "%", "bolt"},
-                {"averageSpeedKph", "Average speed", "km/h", "chart"}, {"zeroTo60Seconds", "0–60", "s", "timer"},
-                {"topSpeedKph", "Top speed", "km/h", "gauge"}, {"sideStandStatus", "Side stand", "", "stand"}
-        };
-        for (int i = 0; i < tiles.length; i += 2) {
-            LinearLayout tileRow = row();
-            addTelemetryTile(tileRow, tiles[i]);
-            if (i + 1 < tiles.length) addTelemetryTile(tileRow, tiles[i + 1]);
-            else tileRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-            params.bottomMargin = dp(12);
-            content.addView(tileRow, params);
-        }
-    }
-
-    private void addTelemetryTile(LinearLayout parent, String[] spec) {
+    /** A compact, centred telemetry tile (value · unit · name), three to a row. */
+    private void addTelemetryTile(LinearLayout parent, String[] spec, boolean leftMargin) {
         LinearLayout tile = new LinearLayout(this);
         tile.setOrientation(LinearLayout.VERTICAL);
-        tile.setPadding(dp(14), dp(12), dp(14), dp(12));
-        TextView label = text(telemetrySymbol(spec[3]) + "  " + spec[1], 12, Color.LTGRAY, false);
-        TextView value = text("—", 22, Color.WHITE, true);
+        tile.setGravity(Gravity.CENTER_HORIZONTAL);
+        tile.setPadding(dp(6), dp(11), dp(6), dp(11));
+        tile.setBackground(roundDrawable(PANEL2, 12));
+
+        LinearLayout valueLine = new LinearLayout(this);
+        valueLine.setOrientation(LinearLayout.HORIZONTAL);
+        valueLine.setGravity(Gravity.CENTER);
+        TextView value = text("—", 17, Color.WHITE, true);
         value.setSingleLine(true);
-        value.setGravity(Gravity.CENTER_VERTICAL);
-        value.setTag("");
-        metricValues.put(spec[0], value);
-        tile.addView(label);
-        LinearLayout valueLine = row();
-        valueLine.addView(value, new LinearLayout.LayoutParams(0, dp(36), 1));
-        TextView unit = text(spec[2].isEmpty() ? "" : spec[2], 11, Color.GRAY, false);
-        valueLine.addView(unit);
+        bind(spec[0], value);
+        valueLine.addView(value);
+        if (!spec[2].isEmpty()) {
+            TextView unit = text(spec[2], 9, DIM, false);
+            LinearLayout.LayoutParams up = new LinearLayout.LayoutParams(-2, -2);
+            up.leftMargin = dp(2);
+            unit.setPadding(0, dp(4), 0, 0);
+            valueLine.addView(unit, up);
+        }
         tile.addView(valueLine);
-        styleCard(tile, 14);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(92), 1);
-        if (parent.getChildCount() > 0) params.leftMargin = dp(10);
+
+        TextView label = text(spec[1].toUpperCase(java.util.Locale.ENGLISH), 9, FAINT, true);
+        label.setGravity(Gravity.CENTER);
+        label.setLetterSpacing(0.04f);
+        label.setPadding(0, dp(5), 0, 0);
+        label.setSingleLine(true);
+        tile.addView(label);
+
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
+        if (leftMargin) params.leftMargin = dp(8);
         parent.addView(tile, params);
     }
 
-    private void addActionMarkerCard(LinearLayout parent) {
-        TextView heading = text("MARK AN ACTION", 14, Color.WHITE, true);
-        LinearLayout.LayoutParams headingParams = new LinearLayout.LayoutParams(-1, -2);
-        headingParams.topMargin = dp(16);
-        headingParams.bottomMargin = dp(6);
-        parent.addView(heading, headingParams);
-        LinearLayout markerCard = card();
-        markerCard.addView(text("Add a timestamped note to the BLE log just before or after you act on the bike.", 12, Color.LTGRAY, false));
-        LinearLayout inputRow = row();
-        markerInput = new EditText(this);
-        markerInput.setSingleLine(true);
-        markerInput.setHint("e.g. Pressed D-pad right");
-        markerInput.setHintTextColor(Color.GRAY);
-        markerInput.setTextColor(Color.WHITE);
-        styleInput(markerInput);
-        inputRow.addView(markerInput, new LinearLayout.LayoutParams(0, dp(48), 1));
-        Button mark = button("Log");
-        mark.setOnClickListener(v -> {
-            String action = markerInput.getText().toString().trim();
-            if (action.isEmpty()) return;
-            if (bike != null) bike.markAction(action);
-            markerInput.setText("");
-            showToast("Action saved to BLE session log");
-        });
-        inputRow.addView(mark);
-        markerCard.addView(inputRow);
-        parent.addView(markerCard);
-    }
-
-    private void addAdditionalTelemetry() {
-        // Combined additional bike data tiles from frames 0x10/0x11/0x12
-        // (only unique fields not in RIDE OVERVIEW to avoid duplicates)
-        // Fields: batteryVoltage, vehicleDirection, leanAngle, cruisingRange, tripMeter, acceleration,
-        //         engineTemperature, mileage, torque, serviceReminder, intakeAirTemp, wheelAngleOffset,
-        //         plus all remaining protocol fields from 0x10/0x11/0x12/0x16/0x18/0x5F
-        String[][] additionalTelemetry = {
-                {"batteryVoltage", "Battery voltage", "V", "battery"}, {"vehicleDirection", "Vehicle dir", "", "navigation"},
-                {"leanAngle", "Lean angle", "\u00b0", "lean"}, {"cruisingRange", "Range", "km", "route"},
-                {"tripMeter", "Trip meter", "km", "road"}, {"acceleration", "Acceleration", "m/s\u00b2", "bolt"},
-                {"engineTemperature", "Engine temp", "\u00b0C", "engine"}, {"mileage", "Mileage", "km/l", "fuel"},
-                {"torque", "Torque", "Nm", "bolt"}, {"serviceReminder", "Service reminder", "", "service"},
-                {"intakeAirTemp", "Intake air temp", "\u00b0C", "engine"}, {"wheelAngleOffset", "Wheel angle", "\u00b0", "lean"},
-                // Additional from 0x10 primary telemetry (not in Ride Overview)
-                {"highBeam", "High beam", "", "light"}, {"lowBeam", "Low beam", "", "light"},
-                // Additional from 0x11 vehicle state
-                {"engineTemperatureC", "Engine temp (raw)", "\u00b0C", "engine"}, {"intakeAirTemperature", "Intake air", "\u00b0C", "engine"},
-                {"ignitionOn", "Ignition on", "", "status"}, {"fuelPumpActive", "Fuel pump", "", "engine"}, {"fanRunning", "Fan running", "", "engine"},
-                {"absActive", "ABS active", "", "safety"},
-                // Additional from 0x12 lean/range/trip
-                {"tripFMeterKm", "Trip f. meter", "km", "road"}, {"cruisingRangeRaw", "Range raw", "km", "route"},
-                {"wheelAngleOffsetRaw", "Wheel offset", "\u00b0", "lean"}, {"accelerationRaw", "Accel raw", "m/s\u00b2", "bolt"},
-                {"torqueRaw", "Torque raw", "Nm", "bolt"}, {"rideDistanceRaw", "Ride dist", "km", "odometer"},
-                {"rideTimeHoursRaw", "Ride hrs", "hrs", "time"}, {"rideTimeMinutesRaw", "Ride min", "min", "time"},
-                // Additional from 0x16 lap timer
-                {"lapTime", "Lap time", "mm:ss", "lap"}, {"lapNumber", "Lap number", "", "lap"},
-                {"bestLapTime", "Best lap", "mm:ss", "lap"}, {"bestLapNumber", "Best lap #", "", "lap"},
-                {"lapTrigger", "Lap trigger", "", "lap"},
-                // Additional from 0x18 extended engine telemetry
-                {"engineLoad", "Engine load", "%", "engine"}, {"barometricPressure", "Barom pressure", "kPa", "engine"},
-                {"manifoldAirPressure", "MAP", "kPa", "engine"}, {"fuelInjectionTime", "Fuel inj", "ms", "engine"},
-                // TPMS from 0x5F (key tyre pressure/temperature fields)
-                {"tpFrontPressure", "Front tyre", "psi", "tpmm"}, {"tpRearPressure", "Rear tyre", "psi", "tpmm"},
-                {"tpFrontTemp", "Front temp", "\u00b0C", "tpmm"}, {"tpRearTemp", "Rear temp", "\u00b0C", "tpmm"},
-                // Switch/status from 0x11
-                {"clutchSwitchStatus", "Clutch switch", "", "status"}, {"breakSwitchStatus", "Brake switch", "", "status"},
-                {"electricStartSwitchStatus", "Start switch", "", "status"}, {"killSwitchStatus", "Kill switch", "", "status"},
-                {"sideStandSensorStatus", "Side stand sensor", "", "status"},
-                // MIL/telltales
-                {"telltaleMIL", "MIL", "", "diagnostics"}, {"telltaleABS", "ABS telltale", "", "diagnostics"},
-                {"telltaleTC", "TC telltale", "", "diagnostics"}, {"telltaleLowFuel", "Low fuel telltale", "", "fuel"},
-                {"telltaleHighBeam", "High beam telltale", "", "light"}, {"telltaleTurnSignal", "Turn signal telltale", "", "indicators"},
-                {"telltaleNeutral", "Neutral telltale", "", "status"}
-        };
-        for (int i = 0; i < additionalTelemetry.length; i += 2) {
-            LinearLayout tileRow = row();
-            addTelemetryTile(tileRow, additionalTelemetry[i]);
-            if (i + 1 < additionalTelemetry.length) addTelemetryTile(tileRow, additionalTelemetry[i + 1]);
-            else tileRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-            params.bottomMargin = dp(12);
-            content.addView(tileRow, params);
-        }
-    }
-
-    private void addNavigationPanel() {
-        if (bike == null) return;
-
-        // Get navigation data from BikeBleService (which gets it from NavNotificationListener)
-        Map<String, String> navData = bike.getNavigationData();
-        if (navData == null || navData.isEmpty()) return;
-
-        LinearLayout navCard = card();
-        navCard.setPadding(dp(16), dp(16), dp(16), dp(16));
-
-        // Title row with status indicator
-        LinearLayout titleRow = row();
-        TextView navIcon = text("🧭", 20, ORANGE, true);
-        titleRow.addView(navIcon, new LinearLayout.LayoutParams(dp(36), -2));
-        TextView navTitle = text("NAVIGATION DATA (Google Maps → Bike)", 14, Color.WHITE, true);
-        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, -2, 1);
-        titleParams.leftMargin = dp(10);
-        titleRow.addView(navTitle, titleParams);
-        navCard.addView(titleRow);
-        addGap(navCard, 8);
-
-        // Raw notification text
-        String rawText = navData.get("rawNotificationText");
-        if (rawText != null && !rawText.isEmpty()) {
-            TextView rawLabel = text("Raw Notification:", 11, LIME, true);
-            navCard.addView(rawLabel);
-            TextView rawValue = text(rawText, 11, Color.LTGRAY, false);
-            rawValue.setMaxLines(2);
-            rawValue.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            navCard.addView(rawValue);
-            addGap(navCard, 6);
-        }
-
-        // Parsed data grid - 2 columns
-        LinearLayout gridRow1 = row();
-        LinearLayout gridRow2 = row();
-        LinearLayout gridRow3 = row();
-
-        // Row 1: Maneuver Type, Pictogram Code
-        addNavDataItem(gridRow1, "Maneuver", navData.get("maneuverType"), LIME);
-        addNavDataItem(gridRow1, "Pictogram", navData.get("pictogramCode"), ORANGE);
-
-        // Row 2: Distance to Maneuver, Remaining Distance
-        addNavDataItem(gridRow2, "Dist to Turn", navData.get("distanceToManeuver"), Color.WHITE);
-        addNavDataItem(gridRow2, "Remaining Dist", navData.get("remainingDistance"), Color.WHITE);
-
-        // Row 3: Remaining Time, Destination
-        addNavDataItem(gridRow3, "Remaining Time", navData.get("remainingTime"), Color.WHITE);
-        addNavDataItem(gridRow3, "Destination", navData.get("destination"), Color.CYAN);
-
-        navCard.addView(gridRow1);
-        navCard.addView(gridRow2);
-        navCard.addView(gridRow3);
-        addGap(navCard, 8);
-
-        // Frame preview
-        String frameHex = navData.get("lastFrameHex");
-        if (frameHex != null && !frameHex.isEmpty()) {
-            TextView frameLabel = text("Frame 0x4E (XOR 0xEA) to be sent:", 11, LIME, true);
-            navCard.addView(frameLabel);
-            TextView frameValue = text(frameHex, 10, Color.GRAY, false);
-            frameValue.setTypeface(android.graphics.Typeface.MONOSPACE);
-            navCard.addView(frameValue);
-            addGap(navCard, 6);
-        }
-
-        // Status
-        String status = navData.get("navigationStatus");
-        if (status != null) {
-            TextView statusLabel = text("Status: " + status, 11, status.contains("Active") ? Color.GREEN : ORANGE, true);
-            navCard.addView(statusLabel);
-        }
-
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.bottomMargin = dp(12);
-        content.addView(navCard, params);
-        Button detailBtn = button("TBT Control");
-        detailBtn.setOnClickListener(v -> openNavigationTbtFragment());
-        content.addView(detailBtn);
-        addGap(content, 12);
-    }
-
-    private void addNavDataItem(LinearLayout parent, String label, String value, int valueColor) {
-        LinearLayout item = new LinearLayout(this);
-        item.setOrientation(LinearLayout.VERTICAL);
-        item.setPadding(dp(4), dp(2), dp(4), dp(2));
-        TextView labelView = text(label, 10, Color.GRAY, true);
-        TextView valueView = text(value != null && !value.isEmpty() ? value : "—", 13, valueColor, true);
-        valueView.setGravity(Gravity.CENTER_HORIZONTAL);
-        item.addView(labelView);
-        item.addView(valueView);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
-        parent.addView(item, params);
-    }
-
-    // ========== TPMS PANEL (Frame 0x50-0x57) ==========
-    private void addTpmsPanel() {
-        if (bike == null) return;
-
-        BikeProtocol.TPMSData front = bike.getFrontTPMS();
-        BikeProtocol.TPMSData rear = bike.getRearTPMS();
-        if (front == null && rear == null) return;
-
-        addSectionLabel("TIRE PRESSURE (TPMS)");
-        LinearLayout card = card();
-
-        if (front != null) {
-            LinearLayout frontCard = card();
-            frontCard.addView(text("Front TPMS", 14, Color.WHITE, true));
-            addGridRow(frontCard, new String[][]{
-                {"Pressure", formatTpmsPressure(front) + " kPa", "WHITE"},
-                {"Temperature", front.temperatureC + " °C", "LTGRAY"},
-                {"Battery", front.batteryPercent + "%", "LTGRAY"},
-                {"Status", tpmsStatusName(front.sensorStatus), "GRAY"},
-            });
-            card.addView(frontCard);
-            addGap(card, 8);
-        }
-        if (rear != null) {
-            LinearLayout rearCard = card();
-            rearCard.addView(text("Rear TPMS", 14, Color.WHITE, true));
-            addGridRow(rearCard, new String[][]{
-                {"Pressure", formatTpmsPressure(rear) + " kPa", "WHITE"},
-                {"Temperature", rear.temperatureC + " °C", "LTGRAY"},
-                {"Battery", rear.batteryPercent + "%", "LTGRAY"},
-                {"Status", tpmsStatusName(rear.sensorStatus), "GRAY"},
-            });
-            card.addView(rearCard);
-        }
-
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.bottomMargin = dp(12);
-        content.addView(card, params);
-    }
-
-    private String formatTpmsPressure(BikeProtocol.TPMSData tpms) {
-        if (tpms.pressureKpa >= 0) return String.format(Locale.US, "%.1f", tpms.pressureKpa);
-        return "—";
-    }
-
-    private String tpmsStatusName(int status) {
-        switch (status) {
-            case 0: return "Normal";
-            case 1: return "Low Pressure";
-            case 2: return "High Pressure";
-            case 3: return "Sensor Fault";
-            case 4: return "Init";
-            default: return "Unknown";
-        }
-    }
-
-    // ========== PERFORMANCE PANEL (Frame 0x5F) ==========
-    private void addPerformancePanel() {
-        if (bike == null) return;
-        BikeProtocol.PerformanceMetrics pm = bike.getPerformanceMetrics();
-        if (pm == null) return;
-
-        addSectionLabel("PERFORMANCE METRICS");
-        LinearLayout card = card();
-        addGridRow(card, new String[][]{
-            {"0–60 km/h", pm.zeroToSixtySeconds > 0 ? String.format(Locale.US, "%.1f s", pm.zeroToSixtySeconds) : "—", "WHITE"},
-            {"0–100 km/h", pm.zeroToHundredSeconds > 0 ? String.format(Locale.US, "%.1f s", pm.zeroToHundredSeconds) : "—", "WHITE"},
-            {"Max G Lateral", String.format(Locale.US, "%.2f G", pm.maxGForceLateral), "LTGRAY"},
-            {"Max G Long.", String.format(Locale.US, "%.2f G", pm.maxGForceLongitudinal), "LTGRAY"},
-            {"Max Lean", String.format(Locale.US, "%.1f°", pm.maxLeanAngle), "LTGRAY"},
-            {"Max Wheelie", String.format(Locale.US, "%.1f°", pm.maxWheelieAngle), "LTGRAY"},
-            {"Lap Count", String.valueOf(pm.lapCount), "CYAN"},
-            {"Best Lap", pm.bestLapTimeMs > 0 ? String.format(Locale.US, "%.1f s", pm.bestLapTimeMs / 1000f) : "—", "CYAN"},
-        });
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.bottomMargin = dp(12);
-        content.addView(card, params);
-    }
-
-    // ========== VOICE ASSIST PANEL (Frame 0x58) ==========
-    private void addVoiceAssistPanel() {
-        if (bike == null) return;
-        BikeProtocol.VoiceAssistStatus vas = bike.getVoiceAssistStatus();
-        if (vas == null) return;
-
-        addSectionLabel("VOICE ASSIST");
-        LinearLayout card = card();
-        addGridRow(card, new String[][]{
-            {"Active", vas.isActive ? "Yes" : "No", vas.isActive ? "GREEN" : "WHITE"},
-            {"Listening", vas.isListening ? "Yes" : "No", vas.isListening ? "YELLOW" : "LTGRAY"},
-            {"Wake Word", String.valueOf(vas.wakeWordDetected), "LTGRAY"},
-            {"Command ID", String.valueOf(vas.commandId), "LTGRAY"},
-            {"Confidence", String.format(Locale.US, "%.0f%%", vas.confidence * 100f), "CYAN"},
-        });
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.bottomMargin = dp(12);
-        content.addView(card, params);
-    }
-
-    // ========== CRASH ALERT PANEL (Frame 0x59) ==========
-    private void addCrashAlertPanel() {
-        if (bike == null) return;
-        BikeProtocol.CrashAlertData cad = bike.getCrashAlertData();
-        if (cad == null) return;
-
-        addSectionLabel("CRASH ALERT (Frame 0x59)");
-        LinearLayout card = card();
-        card.addView(text("Alert Type: " + crashTypeName(cad.alertType), 13, cad.alertType > 0 ? Color.RED : Color.WHITE, true));
-        addGridRow(card, new String[][]{
-            {"Severity", String.valueOf(cad.severity) + " / 5", cad.severity >= 4 ? "RED" : "LTGRAY"},
-            {"G-force X", String.format(Locale.US, "%.1f G", cad.gForceX), "LTGRAY"},
-            {"G-force Y", String.format(Locale.US, "%.1f G", cad.gForceY), "LTGRAY"},
-            {"G-force Z", String.format(Locale.US, "%.1f G", cad.gForceZ), "LTGRAY"},
-            {"Lean Angle", String.format(Locale.US, "%.1f°", cad.leanAngle), "LTGRAY"},
-            {"Speed", String.format(Locale.US, "%.1f km/h", cad.speedKph), "WHITE"},
-        });
-        if (cad.timestamp > 0) {
-            card.addView(text("Time: " + formatTimestamp(cad.timestamp), 11, Color.GRAY, false));
-        }
-        card.addView(text("SMS Sent: " + cad.smsSent + " · Call Initiated: " + cad.callInitiated, 11, Color.LTGRAY, false));
-        Button ackBtn = button("Acknowledge Crash Alert");
-        ackBtn.setOnClickListener(v -> {
-            if (bike != null) {
-                bike.acknowledgeCrashAlert(cad.alertType); // alertId = alertType
-                showToast("Crash alert ACK sent");
-            }
-        });
-        card.addView(ackBtn);
-        Button configBtn = button("Configure Crash Alert");
-        configBtn.setOnClickListener(v -> openCrashAlertConfigFragment());
-        card.addView(configBtn);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.bottomMargin = dp(12);
-        content.addView(card, params);
-    }
-
-    // ========== OTA UPDATE PANEL (Frame 0x46/0x47) ==========
-    private void addOtaPanel() {
-        if (bike == null) return;
-        BikeProtocol.OtaUpdateInfo ota = bike.getOtaUpdateInfo();
-        if (ota == null) return;
-
-        addSectionLabel("OTA UPDATE (Frame 0x46/0x47)");
-        LinearLayout card = card();
-
-        String[] statusNames = {"Idle", "Checking", "Downloading", "Installing", "Complete", "Failed"};
-        String status = ota.status < statusNames.length ? statusNames[ota.status] : "Unknown";
-        int statusColor = Color.WHITE;
-        if (ota.status == 3) statusColor = ORANGE;
-        else if (ota.status == 4) statusColor = Color.GREEN;
-        else if (ota.status == 5) statusColor = Color.RED;
-        else if (ota.status == 2) statusColor = Color.CYAN;
-
-        card.addView(text("Status: " + status, 13, statusColor, true));
-        addGridRow(card, new String[][]{
-            {"Progress", ota.progressPercent + "%", "CYAN"},
-            {"Current Ver", ota.currentVersion != null ? ota.currentVersion : "—", "LTGRAY"},
-            {"Target Ver", ota.targetVersion != null ? ota.targetVersion : "—", "LTGRAY"},
-        });
-        if (ota.fileSize > 0) {
-            card.addView(text("File Size: " + formatBytes(ota.fileSize), 12, Color.LTGRAY, false));
-        }
-        if (ota.downloadedBytes > 0) {
-            card.addView(text("Downloaded: " + formatBytes(ota.downloadedBytes), 12, Color.LTGRAY, false));
-        }
-        if (ota.releaseNotes != null && !ota.releaseNotes.isEmpty()) {
-            card.addView(text("Notes: " + ota.releaseNotes, 11, Color.GRAY, false));
-        }
-
-        Button checkBtn = button("Check Update");
-        checkBtn.setOnClickListener(v -> {
-            if (bike != null) {
-                bike.requestOtaCheck(0);
-                showToast("Checking for updates...");
-            }
-        });
-        card.addView(checkBtn);
-
-        Button startBtn = button("Start Update");
-        startBtn.setEnabled(ota.status == 1 && ota.targetVersion != null);
-        startBtn.setOnClickListener(v -> {
-            if (bike != null) {
-                bike.otaControl(0, 0);
-                showToast("Starting update...");
-            }
-        });
-        card.addView(startBtn);
-
-        Button detailBtn = button("Detail");
-        detailBtn.setOnClickListener(v -> openOtaUpdateFragment());
-        card.addView(detailBtn);
-
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
-        p.bottomMargin = dp(12);
-        content.addView(card, p);
-    }
-
-    private String formatBytes(long bytes) {
-        if (bytes < 1024) return bytes + " B";
-        if (bytes < 1024 * 1024) return String.format(Locale.US, "%.1f KB", bytes / 1024.0);
-        return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0));
-    }
-
-    // ========== RIDE MODE PANEL (Frame 0x41) ==========
-    private void addRideModePanel() {
-        if (bike == null) return;
-
-        addSectionLabel("RIDE MODE (Frame 0x41)");
-        LinearLayout card = card();
-
-        // We can't easily get current ride mode from bike service without a getter
-        // For now, show a selector button
-        card.addView(text("Current mode shown in fragment", 12, Color.LTGRAY, false));
-        addGap(card, 8);
-
-        Button selectBtn = button("Select Ride Mode");
-        selectBtn.setOnClickListener(v -> openRideModeSelectorFragment());
-        card.addView(selectBtn);
-
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.bottomMargin = dp(12);
-        content.addView(card, params);
-    }
-
-    private String crashTypeName(int type) {
-        switch (type) {
-            case 0: return "Normal";
-            case 1: return "Fall Detected";
-            case 2: return "Impact Detected";
-            default: return "Unknown (" + type + ")";
-        }
-    }
-
-    // ========== VEHICLE INFO PANEL (Frame 0x63) ==========
-    private void addVehicleInfoPanel() {
-        if (bike == null) return;
-        BikeProtocol.VehicleInfo vi = bike.getVehicleInfo();
-        if (vi == null) return;
-
-        addSectionLabel("VEHICLE INFO (Frame 0x63)");
-        LinearLayout card = card();
-        addStaticRow(card, "VIN", vi.vin);
-        addStaticRow(card, "Model", vi.modelName == null ? "—" : vi.modelName);
-        addStaticRow(card, "Year", vi.year > 0 ? String.valueOf(vi.year) : "—");
-        addStaticRow(card, "Firmware", vi.firmwareVersion == null ? "—" : vi.firmwareVersion);
-        addStaticRow(card, "Engine Type", engineTypeName(vi.engineType));
-        if (vi.displacementCc > 0) addStaticRow(card, "Displacement", vi.displacementCc + " cc");
-        if (vi.maxPowerPs > 0) addStaticRow(card, "Max Power", vi.maxPowerPs + " PS");
-        if (vi.maxTorqueNm > 0) addStaticRow(card, "Max Torque", vi.maxTorqueNm + " Nm");
-        addStaticRow(card, "Variant", vi.variant == null ? "—" : vi.variant);
-        addStaticRow(card, "Color", vi.color == null ? "—" : vi.color);
-
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.bottomMargin = dp(12);
-        content.addView(card, params);
-        Button detailBtn = button("Detail");
-        detailBtn.setOnClickListener(v -> openVehicleInfoFragment());
-        content.addView(detailBtn);
-        addGap(content, 12);
-    }
-
-    private String engineTypeName(int type) {
-        switch (type) {
-            case 0: return "ICE";
-            case 1: return "EV";
-            case 2: return "Hybrid";
-            default: return "Unknown";
-        }
-    }
-
-    private void addStaticRow(LinearLayout parent, String label, String value) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        TextView left = text(label, 13, Color.LTGRAY, false);
-        TextView right = text(value, 12, Color.WHITE, true);
-        right.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        row.addView(left, new LinearLayout.LayoutParams(0, dp(34), 1));
-        row.addView(right, new LinearLayout.LayoutParams(dp(220), dp(34)));
-        parent.addView(row);
-    }
-
-    // ========== SERVICE REMINDER PANEL (Frame 0x60) ==========
-    private void addServiceReminderPanel() {
-        if (bike == null) return;
-        BikeProtocol.ServiceReminder svc = bike.getServiceReminder();
-        if (svc == null) return;
-
-        addSectionLabel("SERVICE REMINDER (Frame 0x60)");
-        LinearLayout card = card();
-        card.addView(text("Type: " + serviceTypeName(svc.serviceType), 13, Color.WHITE, true));
-        addGridRow(card, new String[][]{
-            {"Due KM", svc.dueKm > 0 ? String.valueOf(svc.dueKm) + " km" : "—", "WHITE"},
-            {"Due Days", svc.dueDays > 0 ? String.valueOf(svc.dueDays) + " days" : "—", "LTGRAY"},
-            {"Last Service KM", svc.lastServiceKm > 0 ? String.valueOf(svc.lastServiceKm) + " km" : "—", "LTGRAY"},
-            {"Last Service Date", svc.lastServiceDate > 0 ? formatTimestamp(svc.lastServiceDate) : "—", "LTGRAY"},
-            {"Description", svc.description == null ? "—" : svc.description, "CYAN"},
-        });
-        Button ackBtn = button("Acknowledge Service Reminder");
-        ackBtn.setOnClickListener(v -> {
-            if (bike != null) {
-                bike.acknowledgeServiceReminder(svc.serviceType);
-                showToast("Service reminder ACK sent");
-            }
-        });
-        card.addView(ackBtn);
-        Button detailBtn = button("Detail");
-        detailBtn.setOnClickListener(v -> openServiceReminderFragment());
-        card.addView(detailBtn);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.bottomMargin = dp(12);
-        content.addView(card, params);
-    }
-
-    private String serviceTypeName(int type) {
-        switch (type) {
-            case 0: return "Oil Change";
-            case 1: return "General Service";
-            case 2: return "Brake Service";
-            case 3: return "Chain Service";
-            case 4: return "Tire Service";
-            case 5: return "Battery Service";
-            default: return "Service " + type;
-        }
-    }
-
-    // ========== TRIP SUMMARY PANEL (Frame 0x61) ==========
-    private void addTripSummaryPanel() {
-        if (bike == null) return;
-        BikeProtocol.TripSummary trip = bike.getTripSummary();
-        if (trip == null) return;
-
-        addSectionLabel("TRIP SUMMARY (Frame 0x61)");
-        LinearLayout card = card();
-        addGridRow(card, new String[][]{
-            {"Distance", String.format(Locale.US, "%.2f km", trip.distanceKm), "WHITE"},
-            {"Duration", formatDuration(trip.durationSeconds), "WHITE"},
-            {"Avg Speed", String.format(Locale.US, "%.1f km/h", trip.avgSpeedKph), "LTGRAY"},
-            {"Max Speed", String.format(Locale.US, "%.1f km/h", trip.maxSpeedKph), "LTGRAY"},
-            {"Avg Mileage", String.format(Locale.US, "%.1f km/L", trip.avgMileageKmpl), "LTGRAY"},
-            {"Fuel Used", String.format(Locale.US, "%.2f L", trip.fuelUsedL), "LTGRAY"},
-            {"Ride Mode", rideModeName(trip.rideMode), "CYAN"},
-            {"Hard Braking", String.valueOf(trip.hardBrakingEvents), "RED"},
-            {"Hard Accel", String.valueOf(trip.hardAccelEvents), "RED"},
-        });
-        card.addView(text("Avg Lean: " + String.format(Locale.US, "%.1f°", trip.avgLeanAngle) + " · Max Lean: " + String.format(Locale.US, "%.1f°", trip.maxLeanAngle), 11, Color.LTGRAY, false));
-        Button detailBtn = button("Detail");
-        detailBtn.setOnClickListener(v -> openTripSummaryFragment());
-        card.addView(detailBtn);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.bottomMargin = dp(12);
-        content.addView(card, params);
-    }
-
-    private String formatDuration(int seconds) {
-        int h = seconds / 3600;
-        int m = (seconds % 3600) / 60;
-        int s = seconds % 60;
-        if (h > 0) return String.format(Locale.US, "%d h %02d m %02d s", h, m, s);
-        return String.format(Locale.US, "%02d m %02d s", m, s);
-    }
-
-    private String rideModeName(int code) {
-        switch (code) {
-            case 0: return "Rain";
-            case 1: return "Urban";
-            case 2: return "Sport";
-            case 3: return "Track";
-            default: return "Mode " + code;
-        }
-    }
-
-    // ========== HELMET PANEL (Frame 0x62) ==========
-    private void addHelmetPanel() {
-        if (bike == null) return;
-        BikeProtocol.HelmetData helmet = bike.getHelmetData();
-        if (helmet == null) return;
-
-        addSectionLabel("HELMET / ACCESSORY (Frame 0x62)");
-        LinearLayout card = card();
-        card.addView(text("Type: " + helmetTypeName(helmet.helmetType), 13, Color.WHITE, true));
-        addGridRow(card, new String[][]{
-            {"Battery", helmet.batteryPercent + "%", "WHITE"},
-            {"Connected", helmet.connected ? "Yes" : "No", helmet.connected ? "GREEN" : "RED"},
-            {"Signal", String.valueOf(helmet.signalStrength) + " RSSI", "LTGRAY"},
-            {"Mic", helmet.micActive ? "Active" : "Off", "LTGRAY"},
-            {"Speaker", helmet.speakerActive ? "Active" : "Off", "LTGRAY"},
-            {"Volume", String.valueOf(helmet.volumeLevel), "CYAN"},
-        });
-        if (helmet.firmwareVersion != null && !helmet.firmwareVersion.isEmpty()) {
-            card.addView(text("Firmware: " + helmet.firmwareVersion, 11, Color.GRAY, false));
-        }
-        Button detailBtn = button("Control");
-        detailBtn.setOnClickListener(v -> openHelmetControlFragment());
-        card.addView(detailBtn);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.bottomMargin = dp(12);
-        content.addView(card, params);
-    }
-
-    private String helmetTypeName(int type) {
-        switch (type) {
-            case 0: return "None";
-            case 1: return "SmartXonnect";
-            case 2: return "Generic";
-            default: return "Unknown";
-        }
-    }
-
-    // ========== GRID ROW HELPER ==========
-    private void addGridRow(LinearLayout parent, String[][] items) {
-        for (int i = 0; i < items.length; i += 2) {
-            LinearLayout row = row();
-            addGridItem(row, items[i][0], items[i][1], parseColor(items[i][2]));
-            if (i + 1 < items.length) addGridItem(row, items[i + 1][0], items[i + 1][1], parseColor(items[i + 1][2]));
-            else row.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
-            parent.addView(row);
-        }
-    }
-
-    private void addGridItem(LinearLayout parent, String label, String value, int color) {
-        LinearLayout item = new LinearLayout(this);
-        item.setOrientation(LinearLayout.VERTICAL);
-        item.setPadding(dp(4), dp(2), dp(4), dp(2));
-        TextView labelView = text(label, 10, Color.GRAY, true);
-        TextView valueView = text(value, 13, color, true);
-        valueView.setGravity(Gravity.CENTER_HORIZONTAL);
-        item.addView(labelView);
-        item.addView(valueView);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
-        parent.addView(item, params);
-    }
-
-    private int parseColor(String colorName) {
-        switch (colorName) {
-            case "WHITE": return Color.WHITE;
-            case "LTGRAY": return Color.LTGRAY;
-            case "GRAY": return Color.GRAY;
-            case "CYAN": return Color.CYAN;
-            case "GREEN": return Color.GREEN;
-            case "RED": return Color.RED;
-            case "YELLOW": return Color.YELLOW;
-            default: return Color.WHITE;
-        }
-    }
-
-    private String formatTimestamp(long epochMs) {
-        java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("HH:mm:ss", Locale.US);
-        sdf.setTimeZone(java.util.TimeZone.getDefault());
-        return sdf.format(new java.util.Date(epochMs));
-    }
-
-    // ========== RIDER ACTION CARDS ==========
-    private void addRiderActionCards() {
-        if (bike == null) return;
-
-        addSectionLabel("RIDER ACTIONS");
-        LinearLayout actionsCard = card();
-
-        // Ride mode selector
-        LinearLayout rideModeRow = row();
-        rideModeRow.addView(text("Ride Mode:", 13, Color.LTGRAY, false));
-        String[] modes = {"Rain", "Urban", "Sport", "Track"};
-        int[] modeValues = {0, 1, 2, 3};
-        Spinner modeSpinner = new Spinner(this);
-        ArrayAdapter<String> modeAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, modes);
-        modeAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        modeSpinner.setAdapter(modeAdapter);
-        modeSpinner.setPadding(dp(8), 0, dp(8), 0);
-        rideModeRow.addView(modeSpinner, new LinearLayout.LayoutParams(0, dp(44), 1));
-        Button setModeBtn = button("Set Mode");
-        setModeBtn.setOnClickListener(v -> {
-            int mode = modeValues[modeSpinner.getSelectedItemPosition()];
-            bike.setRideMode(mode);
-            showToast("Set ride mode: " + modes[modeSpinner.getSelectedItemPosition()]);
-        });
-        rideModeRow.addView(setModeBtn);
-        actionsCard.addView(rideModeRow);
-        addGap(actionsCard, 8);
-
-        // Speedo mode selector
-        LinearLayout speedoRow = row();
-        speedoRow.addView(text("Speedo Mode:", 13, Color.LTGRAY, false));
-        String[] speedoModes = {"Default", "Sport", "Eco", "Custom"};
-        Spinner speedoSpinner = new Spinner(this);
-        ArrayAdapter<String> speedoAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, speedoModes);
-        speedoAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        speedoSpinner.setAdapter(speedoAdapter);
-        speedoSpinner.setPadding(dp(8), 0, dp(8), 0);
-        speedoRow.addView(speedoSpinner, new LinearLayout.LayoutParams(0, dp(44), 1));
-        Button setSpeedoBtn = button("Set Speedo");
-        setSpeedoBtn.setOnClickListener(v -> {
-            int mode = speedoSpinner.getSelectedItemPosition();
-            bike.sendSpeedoModeChange(mode);
-            showToast("Set speedo mode: " + speedoModes[mode]);
-        });
-        speedoRow.addView(setSpeedoBtn);
-        actionsCard.addView(speedoRow);
-        addGap(actionsCard, 8);
-
-        // Illumination control
-        LinearLayout illumRow = row();
-        illumRow.addView(text("Illumination:", 13, Color.LTGRAY, false));
-        String[] illumLevels = {"Off", "Low", "Mid", "High", "Auto"};
-        Spinner illumSpinner = new Spinner(this);
-        ArrayAdapter<String> illumAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, illumLevels);
-        illumAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        illumSpinner.setAdapter(illumAdapter);
-        illumSpinner.setPadding(dp(8), 0, dp(8), 0);
-        illumRow.addView(illumSpinner, new LinearLayout.LayoutParams(0, dp(44), 1));
-        Button setIllumBtn = button("Set Light");
-        setIllumBtn.setOnClickListener(v -> {
-            int level = illumSpinner.getSelectedItemPosition();
-            bike.sendIllumination(level);
-            showToast("Set illumination: " + illumLevels[level]);
-        });
-        illumRow.addView(setIllumBtn);
-        actionsCard.addView(illumRow);
-        addGap(actionsCard, 8);
-
-        // Unit system toggle
-        LinearLayout unitRow = row();
-        unitRow.addView(text("Unit System:", 13, Color.LTGRAY, false));
-        Button metricBtn = button("Metric");
-        metricBtn.setOnClickListener(v -> { bike.setUnits(true); showToast("Metric units"); });
-        Button imperialBtn = button("Imperial");
-        imperialBtn.setOnClickListener(v -> { bike.setUnits(false); showToast("Imperial units"); });
-        unitRow.addView(metricBtn, new LinearLayout.LayoutParams(0, dp(70), 1));
-        unitRow.addView(imperialBtn, new LinearLayout.LayoutParams(0, dp(70), 1));
-        actionsCard.addView(unitRow);
-        addGap(actionsCard, 8);
-
-        // Time/Date sync
-        LinearLayout timeRow = row();
-        timeRow.addView(text("Sync Time/Date:", 13, Color.LTGRAY, false));
-        Button syncTimeBtn = button("Now");
-        syncTimeBtn.setOnClickListener(v -> {
-            bike.setTimeDate(System.currentTimeMillis());
-            showToast("Time synced to cluster");
-        });
-        timeRow.addView(syncTimeBtn);
-        actionsCard.addView(timeRow);
-        addGap(actionsCard, 8);
-
-        // Disconnect cluster
-        LinearLayout discRow = row();
-        Button discBtn = button("Disconnect Cluster");
-        discBtn.setTextColor(Color.RED);
-        discBtn.setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.RED));
-        discBtn.setOnClickListener(v -> {
-            if (bike != null) {
-                bike.sendDisconnectCluster();
-                showToast("Disconnect command sent to cluster");
-            }
-        });
-        discRow.addView(discBtn);
-        actionsCard.addView(discRow);
-
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.bottomMargin = dp(12);
-        content.addView(actionsCard, params);
-    }
-
     private void addDigiDocsLink() {
-        LinearLayout link = row();
-        link.setGravity(Gravity.CENTER_VERTICAL);
-        TextView icon = text("▣", 25, ORANGE, true);
-        icon.setGravity(Gravity.CENTER);
-        link.addView(icon, new LinearLayout.LayoutParams(dp(42), dp(42)));
-        LinearLayout labels = new LinearLayout(this);
-        labels.setOrientation(LinearLayout.VERTICAL);
-        labels.addView(text("Digi Docs", 15, Color.WHITE, true));
-        docsCount = text(documents.size() + " saved on this phone", 12, Color.LTGRAY, false);
-        labels.addView(docsCount);
-        LinearLayout.LayoutParams labelsParams = new LinearLayout.LayoutParams(0, -2, 1);
-        labelsParams.leftMargin = dp(10);
-        link.addView(labels, labelsParams);
-        link.addView(text("›", 22, Color.GRAY, false));
-        styleCard(link, 16);
-        link.setOnClickListener(v -> { showingDocs = true; buildScreen(); });
-        content.addView(link);
-    }
-
-    private void buildDocumentsSection() {
-        addSectionLabel("DOCUMENT");
-        LinearLayout documentCard = card();
-        TextView explainer = text("Choose a photo for the bike display. It is resized to the 5:3 transfer canvas.", 12, Color.LTGRAY, false);
-        documentCard.addView(explainer);
-        Button add = button("Choose document image");
-        add.setOnClickListener(v -> chooseImage());
-        documentCard.addView(add);
-        content.addView(documentCard);
-
-        addSectionLabel("BIKE TRANSFER");
-        LinearLayout transferCard = card();
-        transferCard.addView(text("Connect to the bike before uploading.", 12, Color.LTGRAY, false));
-        slotSpinner = new Spinner(this);
-        ArrayAdapter<String> slots = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item,
-                Arrays.asList("Slot 1", "Slot 2", "Slot 3"));
-        slots.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        slotSpinner.setAdapter(slots);
-        slotSpinner.setBackground(roundDrawable(PANEL, 10));
-        slotSpinner.setPadding(dp(10), 0, dp(10), 0);
-        transferCard.addView(slotSpinner);
-        transferProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        transferProgress.setMax(100);
-        transferProgress.setVisibility(View.GONE);
-        transferCard.addView(transferProgress, new LinearLayout.LayoutParams(-1, dp(6)));
-        docsMessage = text("", 12, Color.LTGRAY, false);
-        transferCard.addView(docsMessage);
-        content.addView(transferCard);
-
-        addSectionLabel("SAVED DOCUMENTS");
-        LinearLayout savedCard = card();
-        documentsContainer = new LinearLayout(this);
-        documentsContainer.setOrientation(LinearLayout.VERTICAL);
-        savedCard.addView(documentsContainer);
-        content.addView(savedCard);
-        refreshDocuments();
-    }
-
-    private void addMetric(String key, String label, String unit) {
-        LinearLayout row = card();
-        TextView name = text(label, 13, Color.LTGRAY, false);
-        TextView value = text("—", 14, Color.WHITE, true);
-        value.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        row.addView(name, new LinearLayout.LayoutParams(0, dp(34), 1));
-        row.addView(value, new LinearLayout.LayoutParams(dp(220), dp(34)));
-        if (!unit.isEmpty()) value.setTag(unit);
-        metricValues.put(key, value);
-        content.addView(row);
-    }
-
-    private void addStaticRow(String label, String value) {
-        LinearLayout row = card();
-        TextView left = text(label, 13, Color.LTGRAY, false);
-        TextView right = text(value, 12, Color.GRAY, false);
-        right.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        row.addView(left, new LinearLayout.LayoutParams(0, dp(34), 1));
-        row.addView(right, new LinearLayout.LayoutParams(dp(220), dp(34)));
-        content.addView(row);
-    }
-
-    private void openSettings() {
-        showingSettings = true;
-        buildScreen();
-    }
-
-    private void openNotificationAccessSettings() {
-        try {
-            Intent intent = new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS");
-            startActivity(intent);
-        } catch (Exception e) {
-            Toast.makeText(this, "Could not open Notification access settings", Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    private void updateNavPermissionStatus() {
-        if (navStatusText == null) return;
-        String enabledListener = Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners");
-        boolean hasAccess = enabledListener != null && enabledListener.contains("com.rtrlink.android.NavNotificationListener");
-        if (hasAccess) {
-            navStatusText.setText("✓ Notification access GRANTED");
-            navStatusText.setTextColor(Color.GREEN);
-        } else {
-            navStatusText.setText("✗ Notification access NOT GRANTED — tap button below to enable");
-            navStatusText.setTextColor(ORANGE);
-        }
-    }
-
-    private void debugNavListener() {
-        String enabledListener = Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners");
-        StringBuilder msg = new StringBuilder();
-        msg.append("Enabled listeners: ").append(enabledListener).append("\n\n");
-
-        boolean hasAccess = enabledListener != null && enabledListener.contains("com.rtrlink.android.NavNotificationListener");
-        msg.append("Has access: ").append(hasAccess).append("\n\n");
-
-        // Check if BikeBleService has a reference to the listener
-        if (bike != null) {
-            // We can't directly access the static field, but we can check via reflection or just log
-            msg.append("BikeBleService connected: ").append(bike.isConnected()).append("\n");
-        } else {
-            msg.append("BikeBleService not bound\n");
-        }
-
-        // Check if our package matches
-        msg.append("Our package: ").append(getPackageName()).append("\n");
-        msg.append("Expected service: com.rtrlink.android.NavNotificationListener\n");
-
-        // Also log to logcat
-        Log.i("RTR Link Debug", "=== NAV LISTENER DEBUG ===");
-        Log.i("RTR Link Debug", "Enabled listeners: " + enabledListener);
-        Log.i("RTR Link Debug", "Has access: " + hasAccess);
-        Log.i("RTR Link Debug", "Package: " + getPackageName());
-
-        new AlertDialog.Builder(this)
-                .setTitle("Nav Listener Debug")
-                .setMessage(msg.toString())
-                .setPositiveButton("OK", null)
-                .show();
+        docsCount = ui.link(content, "Digi Docs", documents.size() + " saved on this phone", v -> { showingDocs = true; buildScreen(); });
     }
 
     private void showBikePicker() {
@@ -1708,43 +1225,6 @@ public final class MainActivity extends androidx.appcompat.app.AppCompatActivity
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("image/*");
         startActivityForResult(intent, REQUEST_IMAGE);
-    }
-
-    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != REQUEST_IMAGE || resultCode != RESULT_OK || data == null || data.getData() == null) return;
-        Uri uri = data.getData();
-        try {
-            Bitmap bitmap = decodeImage(uri);
-            if (bitmap == null) throw new IllegalArgumentException("Image could not be decoded");
-            String suggested = queryDisplayName(uri);
-            String dotName = suggested.lastIndexOf('.') > 0 ? suggested.substring(0, suggested.lastIndexOf('.')) : suggested;
-            EditText name = new EditText(this);
-            name.setText(dotName);
-            name.setSingleLine(true);
-            CropImageView crop = new CropImageView(bitmap);
-            LinearLayout form = new LinearLayout(this);
-            form.setOrientation(LinearLayout.VERTICAL);
-            form.setPadding(dp(20), dp(4), dp(20), dp(12));
-            form.addView(text("Fit the document inside the 5:3 frame. Pinch to zoom and drag to position it.", 12, Color.LTGRAY, false));
-            LinearLayout.LayoutParams cropParams = new LinearLayout.LayoutParams(-1, -2);
-            cropParams.topMargin = dp(12);
-            cropParams.bottomMargin = dp(12);
-            form.addView(crop, cropParams);
-            form.addView(name, new LinearLayout.LayoutParams(-1, dp(50)));
-            AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Crop bike document")
-                    .setView(form).setNegativeButton("Cancel", (d, w) -> bitmap.recycle())
-                    .setPositiveButton("Save cropped document", null).create();
-            dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-                try {
-                    Bitmap cropped = crop.createCroppedBitmap();
-                    if (!bitmap.isRecycled()) bitmap.recycle();
-                    saveDocument(cropped, name.getText().toString());
-                    dialog.dismiss();
-                } catch (Exception e) { showToast("Could not crop image: " + e.getMessage()); }
-            }));
-            dialog.show();
-        } catch (Exception e) { showToast("Could not open image: " + e.getMessage()); }
     }
 
     private Bitmap decodeImage(Uri uri) throws Exception {
@@ -1841,13 +1321,20 @@ public final class MainActivity extends androidx.appcompat.app.AppCompatActivity
             label.setGravity(Gravity.CENTER_VERTICAL);
             label.setOnClickListener(v -> previewSavedDocument(doc));
             Button send = button("Send");
+            send.setMinHeight(dp(40));
+            send.setMinimumHeight(dp(40));
             send.setOnClickListener(v -> sendSavedDocument(doc));
-            row.addView(send);
-            Button delete = button("Delete");
-            delete.setTextColor(ORANGE);
+            LinearLayout.LayoutParams sendParams = new LinearLayout.LayoutParams(-2, -2);
+            sendParams.leftMargin = dp(8);
+            row.addView(send, sendParams);
+            TextView delete = text("Delete", 13, ACCENT, true);
+            delete.setGravity(Gravity.CENTER);
+            delete.setPadding(dp(12), dp(10), dp(6), dp(10));
             delete.setOnClickListener(v -> deleteDocument(doc));
             row.addView(delete);
-            documentsContainer.addView(row);
+            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, -2);
+            rowParams.bottomMargin = dp(10);
+            documentsContainer.addView(row, rowParams);
         }
     }
 
@@ -1875,7 +1362,7 @@ public final class MainActivity extends androidx.appcompat.app.AppCompatActivity
         try {
             Bitmap bitmap = BitmapFactory.decodeFile(new File(new File(getFilesDir(), "digi_docs"), doc.fileName).getAbsolutePath());
             if (bitmap == null) throw new IllegalArgumentException("Saved image is unreadable");
-            bike.sendDocument(bitmap, doc.name, slotSpinner.getSelectedItemPosition() + 1);
+            bike.sendDocument(bitmap, doc.name, selectedSlot);
         } catch (Exception e) { showToast("Could not send document: " + e.getMessage()); }
     }
 
@@ -1889,126 +1376,6 @@ public final class MainActivity extends androidx.appcompat.app.AppCompatActivity
                 }).show();
     }
 
-    private void refreshAll() {
-        if (bike == null) return;
-        if (connectionTitle != null) {
-            connectionTitle.setText(bike.isConnected() ? "Connected" : "Not connected");
-            connectionTitle.setTextColor(bike.isConnected() ? LIME : Color.WHITE);
-            connectionText.setText(bike.getConnectionMessage());
-            notificationText.setText(bike.getNotificationCount() + " notifications received · Last frame updates continuously");
-            if (connectionAction != null) connectionAction.setVisibility(bike.isConnected() ? View.VISIBLE : View.GONE);
-        }
-        Map<String, String> values = bike.getTelemetry();
-        for (Map.Entry<String, TextView> item : metricValues.entrySet()) {
-            String key = item.getKey();
-            String value = values.get(key);
-            String unit = (String) item.getValue().getTag();
-            if (key.equals("confirmedTripDistance")) {
-                value = values.get("rideDistanceRaw");
-                try { if (value != null) value = String.format(Locale.US, "%.1f", Integer.parseInt(value) / 10.0); }
-                catch (NumberFormatException ignored) { }
-            } else if (key.equals("confirmedTripTime")) {
-                String hours = values.get("rideTimeHoursRaw");
-                String minutes = values.get("rideTimeMinutesRaw");
-                value = hours == null || minutes == null ? null : hours + " h " + minutes + " min";
-            } else if (key.equals("confirmedOverspeed")) {
-                value = values.get("overspeedThresholdRaw");
-            }
-            if (value == null) value = "—";
-            if (key.equals("rideModeCode") && values.containsKey(key)) value = modeName(value);
-            if (key.equals("turnSignalCode") && values.containsKey(key)) value = signalName(value);
-            if (key.equals("sideStandStatus")) {
-                if (values.containsKey(key)) value = Boolean.parseBoolean(value) ? "Down" : "Up";
-            } else if (key.equals("sideStandSensorStatus")) {
-                if (values.containsKey(key)) value = Boolean.parseBoolean(value) ? "Active" : "Inactive";
-            }
-            if (unit != null && !unit.isEmpty() && !value.equals("—")) value += " " + unit;
-                        // Additional telemetry key mappings (additionalTelemetry UI keys → BikeProtocol keys)
-            if (key.equals("leanAngle") && values.containsKey(key)) value = values.get("leanAngleRaw");
-            else if (key.equals("cruisingRange") && values.containsKey(key)) value = values.get("cruisingRangeRaw");
-            else if (key.equals("acceleration") && values.containsKey(key)) value = values.get("accelerationRaw");
-            else if (key.equals("torque") && values.containsKey(key)) value = values.get("torqueRaw");
-            else if (key.equals("engineTemperature") && values.containsKey(key)) value = values.get("engineTemperatureC");
-            else if (key.equals("mileage") && values.containsKey(key)) value = values.get("mileage");
-            else if (key.equals("serviceReminder") && values.containsKey(key)) value = values.get("serviceReminderKm");
-            else if (key.equals("tripMeter") && values.containsKey(key)) value = values.get("tripFMeterKm");
-            else if (key.equals("intakeAirTemperature") && values.containsKey(key)) value = values.get("intakeAirTemperature");
-            else if (key.equals("wheelAngleOffset") && values.containsKey(key)) value = values.get("wheelAngleOffsetRaw");
-            else if (key.equals("highBeam") && values.containsKey(key)) value = values.get("highBeam");
-            else if (key.equals("lowBeam") && values.containsKey(key)) value = values.get("lowBeam");
-            else if (key.equals("switchStatusRaw") && values.containsKey(key)) value = values.get("switchStatusRaw");
-            else if (key.equals("vehicleDirection") && values.containsKey(key)) value = values.get("vehicleDirectionRaw");
-            else if (key.equals("engineTemperatureC") && values.containsKey(key)) value = values.get("engineTemperatureC");
-            else if (key.equals("intakeAirTemperature") && values.containsKey(key)) value = values.get("intakeAirTemperature");
-            else if (key.equals("serviceReminderKm") && values.containsKey(key)) value = values.get("serviceReminderKm");
-            else if (key.equals("gear") && values.containsKey(key)) value = values.get("gear");
-            else if (key.equals("engineRunning") && values.containsKey(key)) value = values.get("engineRunning");
-            else if (key.equals("ignitionOn") && values.containsKey(key)) value = values.get("ignitionOn");
-            else if (key.equals("fuelPumpActive") && values.containsKey(key)) value = values.get("fuelPumpActive");
-            else if (key.equals("fanRunning") && values.containsKey(key)) value = values.get("fanRunning");
-            else if (key.equals("absActive") && values.containsKey(key)) value = values.get("absActive");
-            else if (key.equals("tripFMeterKm") && values.containsKey(key)) value = values.get("tripFMeterKm");
-            else if (key.equals("cruisingRangeRaw") && values.containsKey(key)) value = values.get("cruisingRangeRaw");
-            else if (key.equals("wheelAngleOffsetRaw") && values.containsKey(key)) value = values.get("wheelAngleOffsetRaw");
-            else if (key.equals("accelerationRaw") && values.containsKey(key)) value = values.get("accelerationRaw");
-            else if (key.equals("torqueRaw") && values.containsKey(key)) value = values.get("torqueRaw");
-            else if (key.equals("rideDistanceRaw") && values.containsKey(key)) value = values.get("rideDistanceRaw");
-            else if (key.equals("rideTimeHoursRaw") && values.containsKey(key)) value = values.get("rideTimeHoursRaw");
-            else if (key.equals("rideTimeMinutesRaw") && values.containsKey(key)) value = values.get("rideTimeMinutesRaw");
-            else if (key.equals("lapTime") && values.containsKey(key)) value = values.get("lapTime");
-            else if (key.equals("lapNumber") && values.containsKey(key)) value = values.get("lapNumber");
-            else if (key.equals("bestLapTime") && values.containsKey(key)) value = values.get("bestLapTime");
-            else if (key.equals("bestLapNumber") && values.containsKey(key)) value = values.get("bestLapNumber");
-            else if (key.equals("lapTrigger") && values.containsKey(key)) value = values.get("lapTrigger");
-            else if (key.equals("engineLoad") && values.containsKey(key)) value = values.get("engineLoad");
-            else if (key.equals("barometricPressure") && values.containsKey(key)) value = values.get("barometricPressure");
-            else if (key.equals("manifoldAirPressure") && values.containsKey(key)) value = values.get("manifoldAirPressure");
-            else if (key.equals("fuelInjectionTime") && values.containsKey(key)) value = values.get("fuelInjectionTime");
-            else if (key.equals("tpFrontPressure") && values.containsKey(key)) value = values.get("tpFrontPressure");
-            else if (key.equals("tpRearPressure") && values.containsKey(key)) value = values.get("tpRearPressure");
-            else if (key.equals("tpFrontTemp") && values.containsKey(key)) value = values.get("tpFrontTemp");
-            else if (key.equals("tpRearTemp") && values.containsKey(key)) value = values.get("tpRearTemp");
-            else if (key.equals("clutchSwitchStatus") && values.containsKey(key)) value = values.get("clutchSwitchStatus");
-            else if (key.equals("breakSwitchStatus") && values.containsKey(key)) value = values.get("breakSwitchStatus");
-            else if (key.equals("electricStartSwitchStatus") && values.containsKey(key)) value = values.get("electricStartSwitchStatus");
-            else if (key.equals("killSwitchStatus") && values.containsKey(key)) value = values.get("killSwitchStatus");
-            else if (key.equals("sideStandSensorStatus") && values.containsKey(key)) value = values.get("sideStandSensorStatus");
-            else if (key.equals("telltaleMIL") && values.containsKey(key)) value = values.get("telltaleMIL");
-            else if (key.equals("telltaleABS") && values.containsKey(key)) value = values.get("telltaleABS");
-            else if (key.equals("telltaleTC") && values.containsKey(key)) value = values.get("telltaleTC");
-            else if (key.equals("telltaleLowFuel") && values.containsKey(key)) value = values.get("telltaleLowFuel");
-            else if (key.equals("telltaleHighBeam") && values.containsKey(key)) value = values.get("telltaleHighBeam");
-            else if (key.equals("telltaleTurnSignal") && values.containsKey(key)) value = values.get("telltaleTurnSignal");
-            else if (key.equals("telltaleNeutral") && values.containsKey(key)) value = values.get("telltaleNeutral");
-            else if (key.equals("batteryVoltage") && values.containsKey(key)) value = values.get("batteryVoltage");
-            else if (key.equals("instantMileage") && values.containsKey(key)) value = values.get("instantMileageKmpl");
-            else if (key.equals("topSpeedKph") && values.containsKey(key)) value = values.get("topSpeedKph");
-            else if (key.equals("averageSpeedKph") && values.containsKey(key)) value = values.get("averageSpeedKph");
-            else if (key.equals("fuelPercent") && values.containsKey(key)) value = values.get("fuelPercent");
-            else if (key.equals("odometerKm") && values.containsKey(key)) value = values.get("odometerKm");
-            else if (key.equals("topSpeedKph") && values.containsKey(key)) value = values.get("topSpeedKph");item.getValue().setText(value);
-        }
-        for (Map.Entry<String, TextView> item : rawDataValues.entrySet()) {
-            String key = item.getKey();
-            String value = values.get(key);
-            if (value == null) continue;
-            if (key.equals("switchStatusRaw") || key.equals("vehicleDirectionRaw") || key.equals("vehicleState1Raw")
-                    || key.equals("serviceReminderRaw") || key.equals("vehicleState2Raw")
-                    || key.equals("softwareVersionRaw") || key.equals("milBlinkCodeRaw")
-                    || key.equals("vehicleModelRaw") || key.equals("vehicleDiagnosticsRaw")
-                    || key.equals("reserve3Raw") || key.equals("engineTemperatureRaw")
-                    || key.equals("screenMatrixRaw") || key.equals("vehicleState3Raw")
-                    || key.equals("absMilBlinkCodeRaw") || key.equals("vehicleModeRaw")) {
-                try { value = String.format(Locale.US, "0x%02X", Integer.parseInt(value)); }
-                catch (NumberFormatException ignored) { }
-            } else if (key.equals("sideStandSensorStatus")) {
-                value = Boolean.parseBoolean(value) ? "Set" : "Clear";
-            }
-            item.getValue().setText(value);
-        }
-        refreshDocumentsMessage();
-    }
-
     private void refreshDocumentsMessage() {
         if (docsMessage == null || bike == null) return;
         docsMessage.setText(bike.getTransferMessage());
@@ -2018,70 +1385,19 @@ public final class MainActivity extends androidx.appcompat.app.AppCompatActivity
         }
     }
 
-    private static String modeName(String raw) {
+    private void openNotificationAccessSettings() {
         try {
-            int code = Integer.parseInt(raw);
-            switch (code) {
-                case 0: case 9: return "Urban";
-                case 1: case 10: return "Rain";
-                case 2: case 11: return "Tour";
-                case 3: case 12: return "Rally";
-                case 4: return "Supermoto";
-                default: return "Mode " + code;
-            }
-        } catch (NumberFormatException e) { return raw; }
-    }
-
-    private static String signalName(String raw) {
-        try {
-            switch (Integer.parseInt(raw)) {
-                case 0: return "Off";
-                case 1: return "Right";
-                case 2: return "Left";
-                case 3: return "Hazard";
-                default: return "Unknown";
-            }
-        } catch (NumberFormatException e) { return raw; }
-    }
-
-    @Override public void onBikeUpdated() { refreshAll(); }
-    @Override public void onDevicesUpdated() {
-        renderSettingsDevices();
-        if (showPickerWhenDiscovered && bike != null && !bike.getDevices().isEmpty()) {
-            showPickerWhenDiscovered = false;
-            showBikePicker();
-        }
-    }
-    @Override public void onTransferUpdated() { refreshDocumentsMessage(); }
-
-    // Helper for quick pictogram test buttons
-    private void sendQuickPictogram(int code, String label, EditText distInput, EditText remDistInput, EditText remTimeInput) {
-        if (bike == null || !bike.isConnected()) {
-            showToast("Bike not connected");
-            return;
-        }
-        try {
-            int distManeuver = Integer.parseInt(distInput.getText().toString().trim());
-            int remainingDist = Integer.parseInt(remDistInput.getText().toString().trim());
-            int remainingTimeMin = Integer.parseInt(remTimeInput.getText().toString().trim());
-            int remainingTimeSec = remainingTimeMin * 60;
-
-            byte[] frame = BikeProtocol.navigationInstructionFrame(code, distManeuver, remainingDist, remainingTimeSec);
-            bike.sendFrameDirect(frame, "test_apache_0x4E_code" + code);
-
-            byte[] destFrame = BikeProtocol.navigationDestinationFrame("Test Dest");
-            bike.sendFrameDirect(destFrame, "test_dest_0x5C");
-
-            showToast("Sent 0x4E code=" + code + " (" + label + ") d=" + distManeuver + "m");
-        } catch (NumberFormatException e) {
-            showToast("Invalid number input");
+            Intent intent = new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS");
+            startActivity(intent);
+        } catch (Exception e) {
+            Toast.makeText(this, "Could not open Notification access settings", Toast.LENGTH_SHORT).show();
         }
     }
 
     private void addSectionLabel(String value) {
-        TextView label = text(value, 12, LIME, true);
-        label.setLetterSpacing(0.12f);
-        label.setPadding(dp(2), dp(22), dp(2), dp(10));
+        TextView label = text(value.toUpperCase(java.util.Locale.ENGLISH), 11, FAINT, true);
+        label.setLetterSpacing(0.14f);
+        label.setPadding(dp(4), dp(18), dp(4), dp(8));
         content.addView(label);
     }
 
@@ -2106,23 +1422,21 @@ public final class MainActivity extends androidx.appcompat.app.AppCompatActivity
     private Button button(String label) {
         Button button = new Button(this);
         button.setText(label);
-        button.setTextColor(Color.WHITE);
         button.setAllCaps(false);
-        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(ORANGE));
-        button.setMinHeight(dp(40));
-        button.setMinimumHeight(dp(40));
+        button.setTextColor(Color.WHITE);
+        button.setTypeface(null, android.graphics.Typeface.BOLD);
+        button.setTextSize(14);
+        button.setBackground(ui.fill(ORANGE, 12));
+        button.setStateListAnimator(null);
         button.setElevation(0);
+        button.setMinHeight(dp(46));
+        button.setMinimumHeight(dp(46));
+        button.setPadding(dp(18), dp(10), dp(18), dp(10));
         return button;
     }
 
     private void styleCard(View view, int radiusDp) {
-        GradientDrawable shape;
-        if (radiusDp >= 20) shape = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[] {PANEL, Color.BLACK});
-        else shape = new GradientDrawable();
-        if (radiusDp < 20) shape.setColor(PANEL);
-        shape.setCornerRadius(dp(radiusDp));
-        shape.setStroke(dp(1), BORDER);
-        view.setBackground(shape);
+        view.setBackground(roundDrawable(PANEL, radiusDp));
     }
 
     private GradientDrawable roundDrawable(int color, int radiusDp) {
@@ -2133,12 +1447,17 @@ public final class MainActivity extends androidx.appcompat.app.AppCompatActivity
         return shape;
     }
 
+    /** A segmented-control pill: filled accent when selected, outlined panel when not. */
+    private void styleSlotPill(TextView pill, boolean selected) {
+        pill.setBackground(selected ? ui.fill(ACCENT, 11) : roundDrawable(PANEL2, 11));
+        pill.setTextColor(selected ? Color.WHITE : DIM);
+    }
+
     private void styleInput(EditText input) {
         input.setPadding(dp(12), dp(8), dp(12), dp(8));
         input.setBackground(roundDrawable(PANEL, 10));
     }
 
-    
     private String telemetrySymbol(String kind) {
         switch (kind) {
             case "speedometer": return "◉";
@@ -2172,7 +1491,27 @@ public final class MainActivity extends androidx.appcompat.app.AppCompatActivity
     }
 
     private int dp(float value) { return Math.round(getResources().getDisplayMetrics().density * value); }
+
     private void showToast(String value) { Toast.makeText(this, value, Toast.LENGTH_SHORT).show(); }
+
+    private boolean hasPermissions() {
+        if (Build.VERSION.SDK_INT >= 31) {
+            return checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
+                    && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
+        }
+        return Build.VERSION.SDK_INT < 23 || checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void startConnectionService() {
+        if (!hasPermissions()) return;
+        Intent intent = new Intent(this, BikeBleService.class);
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent); else startService(intent);
+        if (!bound && !binding) {
+            binding = true;
+            bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE);
+        }
+    }
+
 
     private final class CropImageView extends View {
         private final Bitmap source;
@@ -2272,57 +1611,6 @@ public final class MainActivity extends androidx.appcompat.app.AppCompatActivity
         }
     }
 
-    private void showSavedMappings() {
-        SharedPreferences prefs = getSharedPreferences("rtr_link_nav_mapping", MODE_PRIVATE);
-        Map<String, ?> all = prefs.getAll();
-        if (all.isEmpty()) {
-            showToast("No mappings saved yet");
-            return;
-        }
-        StringBuilder sb = new StringBuilder("SAVED MAPPINGS:\n\n");
-        String[] dirOptions = {
-            "Straight / Continue / Towards",
-            "Turn Left",
-            "Turn Right",
-            "Slight Left",
-            "Slight Right",
-            "Sharp Left",
-            "Sharp Right",
-            "U-Turn / U-Turn Left",
-            "Roundabout / Roundabout Left",
-            "Keep Left",
-            "Keep Right",
-            "Exit / Ramp Right",
-            "Merge",
-            "Fork Left",
-            "Fork Right",
-            "Arrived / Destination Reached",
-            "Clear / End Navigation (OFF)"
-        };
-        String[] pictoOptions = {
-            "0  —  OFF", "1  —  STRAIGHT", "2  —  SLIGHT_RIGHT", "3  —  TURN_RIGHT",
-            "4  —  SHARP_RIGHT", "5  —  SLIGHT_LEFT", "6  —  TURN_LEFT", "7  —  SHARP_LEFT",
-            "8  —  U_TURN", "9  —  U_TURN_LEFT", "10 —  ROUNDABOUT", "11 —  ROUNDABOUT_LEFT",
-            "12 —  KEEP_RIGHT", "13 —  KEEP_LEFT", "14 —  ARRIVED"
-        };
-        for (int i = 0; i < dirOptions.length; i++) {
-            String key = "map_" + i;
-            if (all.containsKey(key)) {
-                int code = (Integer) all.get(key);
-                sb.append(dirOptions[i].split(" / ")[0])
-                  .append(" → code ")
-                  .append(code)
-                  .append(" (")
-                  .append(pictoOptions[code].split("—")[1].trim())
-                  .append(")\n");
-            }
-        }
-        new AlertDialog.Builder(this)
-                .setTitle("Saved Direction → Pictogram Mappings")
-                .setMessage(sb.toString())
-                .setPositiveButton("OK", null)
-                .show();
-    }
 
     private static final class SavedDocument {
         final String name;
@@ -2330,8 +1618,8 @@ public final class MainActivity extends androidx.appcompat.app.AppCompatActivity
         SavedDocument(String name, String fileName) { this.name = name; this.fileName = fileName; }
     }
 
-    // Fragment access
-    public BikeBleService getBikeService() {
-        return bike;
-    }
+    BikeBleService getBikeService() { return bike; }
+
+    /** Shared OBD link, kept across screens within the activity. */
+    ObdConnection obd() { if (obd == null) obd = new ObdConnection(); return obd; }
 }

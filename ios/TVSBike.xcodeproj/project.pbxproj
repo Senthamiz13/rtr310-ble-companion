@@ -13,6 +13,25 @@
 		100000000000000000000004 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000008 /* Assets.xcassets */; };
 		100000000000000000000005 /* DigiDocsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000009 /* DigiDocsStore.swift */; };
 		100000000000000000000006 /* DigiDocsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000010 /* DigiDocsView.swift */; };
+		100000000000000000000007 /* AppSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000011 /* AppSettings.swift */; };
+		100000000000000000000008 /* AlertsEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000012 /* AlertsEngine.swift */; };
+		100000000000000000000009 /* RideAlerts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000013 /* RideAlerts.swift */; };
+		100000000000000000000010 /* LocationLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000014 /* LocationLink.swift */; };
+		100000000000000000000011 /* CrashGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000015 /* CrashGuard.swift */; };
+		100000000000000000000012 /* FeatureViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000016 /* FeatureViews.swift */; };
+		100000000000000000000013 /* ObdPids.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000017 /* ObdPids.swift */; };
+		100000000000000000000014 /* ElmObd.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000018 /* ElmObd.swift */; };
+		100000000000000000000015 /* ObdConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000019 /* ObdConnection.swift */; };
+		100000000000000000000016 /* ObdView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000020 /* ObdView.swift */; };
+		100000000000000000000017 /* WidgetCustomiser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000021 /* WidgetCustomiser.swift */; };
+		100000000000000000000018 /* RideMetrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000022 /* RideMetrics.swift */; };
+		100000000000000000000019 /* BikeDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000023 /* BikeDecoder.swift */; };
+		100000000000000000000020 /* blinker.caf in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000024 /* blinker.caf */; };
+		100000000000000000000021 /* stand_alarm.caf in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000025 /* stand_alarm.caf */; };
+		100000000000000000000022 /* ClusterNavigation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000026 /* ClusterNavigation.swift */; };
+		100000000000000000000023 /* GoogleNavController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000027 /* GoogleNavController.swift */; };
+		100000000000000000000024 /* RideNavigationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000028 /* RideNavigationView.swift */; };
+		A3C28FAC30E00536009552E5 /* GoogleNavigation in Frameworks */ = {isa = PBXBuildFile; productRef = A3C28FAB30E00536009552E5 /* GoogleNavigation */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -24,6 +43,25 @@
 		200000000000000000000008 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		200000000000000000000009 /* DigiDocsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DigiDocsStore.swift; sourceTree = "<group>"; };
 		200000000000000000000010 /* DigiDocsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DigiDocsView.swift; sourceTree = "<group>"; };
+		200000000000000000000011 /* AppSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettings.swift; sourceTree = "<group>"; };
+		200000000000000000000012 /* AlertsEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlertsEngine.swift; sourceTree = "<group>"; };
+		200000000000000000000013 /* RideAlerts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RideAlerts.swift; sourceTree = "<group>"; };
+		200000000000000000000014 /* LocationLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocationLink.swift; sourceTree = "<group>"; };
+		200000000000000000000015 /* CrashGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrashGuard.swift; sourceTree = "<group>"; };
+		200000000000000000000016 /* FeatureViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeatureViews.swift; sourceTree = "<group>"; };
+		200000000000000000000017 /* ObdPids.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ObdPids.swift; sourceTree = "<group>"; };
+		200000000000000000000018 /* ElmObd.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ElmObd.swift; sourceTree = "<group>"; };
+		200000000000000000000019 /* ObdConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ObdConnection.swift; sourceTree = "<group>"; };
+		200000000000000000000020 /* ObdView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ObdView.swift; sourceTree = "<group>"; };
+		200000000000000000000021 /* WidgetCustomiser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetCustomiser.swift; sourceTree = "<group>"; };
+		200000000000000000000022 /* RideMetrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RideMetrics.swift; sourceTree = "<group>"; };
+		200000000000000000000023 /* BikeDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BikeDecoder.swift; sourceTree = "<group>"; };
+		200000000000000000000024 /* blinker.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = blinker.caf; sourceTree = "<group>"; };
+		200000000000000000000025 /* stand_alarm.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = stand_alarm.caf; sourceTree = "<group>"; };
+		200000000000000000000026 /* ClusterNavigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClusterNavigation.swift; sourceTree = "<group>"; };
+		200000000000000000000027 /* GoogleNavController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoogleNavController.swift; sourceTree = "<group>"; };
+		200000000000000000000028 /* RideNavigationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RideNavigationView.swift; sourceTree = "<group>"; };
+		200000000000000000000029 /* App.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config/App.xcconfig; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -31,6 +69,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A3C28FAC30E00536009552E5 /* GoogleNavigation in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -40,6 +79,7 @@
 		400000000000000000000001 = {
 			isa = PBXGroup;
 			children = (
+				200000000000000000000029 /* App.xcconfig */,
 				400000000000000000000002 /* TVSBikeApp */,
 				400000000000000000000003 /* Products */,
 			);
@@ -53,6 +93,24 @@
 				200000000000000000000003 /* ContentView.swift */,
 				200000000000000000000009 /* DigiDocsStore.swift */,
 				200000000000000000000010 /* DigiDocsView.swift */,
+				200000000000000000000011 /* AppSettings.swift */,
+				200000000000000000000012 /* AlertsEngine.swift */,
+				200000000000000000000013 /* RideAlerts.swift */,
+				200000000000000000000014 /* LocationLink.swift */,
+				200000000000000000000015 /* CrashGuard.swift */,
+				200000000000000000000016 /* FeatureViews.swift */,
+				200000000000000000000017 /* ObdPids.swift */,
+				200000000000000000000018 /* ElmObd.swift */,
+				200000000000000000000019 /* ObdConnection.swift */,
+				200000000000000000000020 /* ObdView.swift */,
+				200000000000000000000021 /* WidgetCustomiser.swift */,
+				200000000000000000000022 /* RideMetrics.swift */,
+				200000000000000000000023 /* BikeDecoder.swift */,
+				200000000000000000000024 /* blinker.caf */,
+				200000000000000000000025 /* stand_alarm.caf */,
+				200000000000000000000026 /* ClusterNavigation.swift */,
+				200000000000000000000027 /* GoogleNavController.swift */,
+				200000000000000000000028 /* RideNavigationView.swift */,
 				200000000000000000000004 /* Info.plist */,
 				200000000000000000000008 /* Assets.xcassets */,
 			);
@@ -83,6 +141,9 @@
 			dependencies = (
 			);
 			name = TVSBike;
+			packageProductDependencies = (
+				A3C28FAB30E00536009552E5 /* GoogleNavigation */,
+			);
 			productName = TVSBike;
 			productReference = 200000000000000000000005 /* TVSBike.app */;
 			productType = "com.apple.product-type.application";
@@ -110,6 +171,9 @@
 				Base,
 			);
 			mainGroup = 400000000000000000000001;
+			packageReferences = (
+				A3C28FAA30E00536009552E5 /* XCRemoteSwiftPackageReference "ios-navigation-sdk" */,
+			);
 			productRefGroup = 400000000000000000000003 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
@@ -125,6 +189,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				100000000000000000000004 /* Assets.xcassets in Resources */,
+				100000000000000000000020 /* blinker.caf in Resources */,
+				100000000000000000000021 /* stand_alarm.caf in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -140,6 +206,22 @@
 				100000000000000000000003 /* ContentView.swift in Sources */,
 				100000000000000000000005 /* DigiDocsStore.swift in Sources */,
 				100000000000000000000006 /* DigiDocsView.swift in Sources */,
+				100000000000000000000007 /* AppSettings.swift in Sources */,
+				100000000000000000000008 /* AlertsEngine.swift in Sources */,
+				100000000000000000000009 /* RideAlerts.swift in Sources */,
+				100000000000000000000010 /* LocationLink.swift in Sources */,
+				100000000000000000000011 /* CrashGuard.swift in Sources */,
+				100000000000000000000012 /* FeatureViews.swift in Sources */,
+				100000000000000000000013 /* ObdPids.swift in Sources */,
+				100000000000000000000014 /* ElmObd.swift in Sources */,
+				100000000000000000000015 /* ObdConnection.swift in Sources */,
+				100000000000000000000016 /* ObdView.swift in Sources */,
+				100000000000000000000017 /* WidgetCustomiser.swift in Sources */,
+				100000000000000000000018 /* RideMetrics.swift in Sources */,
+				100000000000000000000019 /* BikeDecoder.swift in Sources */,
+				100000000000000000000024 /* RideNavigationView.swift in Sources */,
+				100000000000000000000023 /* GoogleNavController.swift in Sources */,
+				100000000000000000000022 /* ClusterNavigation.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -172,14 +254,17 @@
 		};
 		900000000000000000000003 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 200000000000000000000029 /* App.xcconfig */;
 			buildSettings = {
-				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = KM48B762RC;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = TVSBikeApp/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.example.TVSBike;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-ObjC",
+				);
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -190,14 +275,17 @@
 		};
 		900000000000000000000004 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 200000000000000000000029 /* App.xcconfig */;
 			buildSettings = {
-				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = KM48B762RC;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = TVSBikeApp/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.example.TVSBike;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-ObjC",
+				);
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -228,6 +316,25 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		A3C28FAA30E00536009552E5 /* XCRemoteSwiftPackageReference "ios-navigation-sdk" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/googlemaps/ios-navigation-sdk";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 11.4.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		A3C28FAB30E00536009552E5 /* GoogleNavigation */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A3C28FAA30E00536009552E5 /* XCRemoteSwiftPackageReference "ios-navigation-sdk" */;
+			productName = GoogleNavigation;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 700000000000000000000001 /* Project object */;
 }

@@ -28,6 +28,12 @@
 	<string>Connect to your Apache RTR 310 to display live telemetry.</string>
 	<key>NSAppleMusicUsageDescription</key>
 	<string>RTR Link uses Apple Music playback controls when you assign music actions to the bike’s D-pad.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>RTR Link uses your location for navigation with Google Maps, to save where you parked and for a crash SOS.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>RTR Link uses your location for turn-by-turn navigation, so turns keep reaching the bike when the phone is locked.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>RTR Link uses motion to detect a possible crash while you ride, so it can alert your emergency contacts.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -36,6 +42,8 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>bluetooth-central</string>
+		<string>audio</string>
+		<string>location</string>
 	</array>
 	<key>UILaunchScreen</key>
 	<dict/>

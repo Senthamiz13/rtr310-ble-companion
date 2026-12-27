@@ -4,40 +4,63 @@ import UIKit
 struct ContentView: View {
     @EnvironmentObject private var bike: BikeBLEManager
     @EnvironmentObject private var digiDocs: DigiDocsStore
-    @State private var showingSettings = false
     @State private var actionNote = ""
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    brandCard
-                    connectionCard
-                    telemetryGrid
-                    additionalTelemetry
-                    digiDocsCard
+        TabView {
+            // DASHBOARD — the live view.
+            NavigationStack {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        heroCard
+                        activeAlertsBanner
+                        NavigationCard(navigation: bike.navigation)
+                        quickActions
+                        tileSection("RIDE OVERVIEW", Self.rideOverview)
+                        tileSection("TRIP A AND RANGE", Self.tripRange)
+                        performanceSection
+                        tileSection("LAP TIMER", Self.lapTimer)
+                        tileSection("BIKE HEALTH", Self.bikeHealth)
+                        tileSection("CONTROLS AND BIKE SETTINGS", Self.controls)
+                        tileSection("AROUND YOU", Self.aroundYou)
+                    }
+                    .padding()
                 }
-                .padding()
-            }
-            .background(RTRTheme.background.ignoresSafeArea())
-            .tint(RTRTheme.accent)
-            .toolbarBackground(RTRTheme.background, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
-            .navigationTitle("")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button("Settings", systemImage: "gearshape") { showingSettings = true }
+                .background(RTRTheme.background.ignoresSafeArea())
+                .navigationTitle("RTR Link")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbarBackground(RTRTheme.background, for: .navigationBar)
+                .toolbarBackground(.visible, for: .navigationBar)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        NavigationLink { SosView() } label: {
+                            Text("SOS").font(.caption.weight(.bold)).foregroundStyle(.white)
+                                .padding(.horizontal, 12).padding(.vertical, 5)
+                                .background(RTRTheme.danger, in: Capsule())
+                        }
+                    }
                 }
             }
-            .sheet(isPresented: $showingSettings) {
-                NavigationStack {
-                    BikeSettingsView()
-                        .environmentObject(bike)
-                }
+            .tabItem { Label("Dashboard", systemImage: "square.grid.2x2.fill") }
+
+            // ADVANCED — full feature menu, mirroring the Android Advanced tab.
+            NavigationStack {
+                AdvancedMenuView()
+                    .environmentObject(bike)
+                    .environmentObject(digiDocs)
             }
+            .tabItem { Label("Advanced", systemImage: "slider.horizontal.3") }
+
+            // SETTINGS.
+            NavigationStack {
+                BikeSettingsView()
+                    .environmentObject(bike)
+            }
+            .tabItem { Label("Settings", systemImage: "gearshape.fill") }
         }
+        .tint(RTRTheme.accent)
         .preferredColorScheme(.dark)
+        .overlay { CrashUIHost(crash: bike.crash) }
     }
 
     private var brandCard: some View {
@@ -109,6 +132,171 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RTRTheme.panel, in: RoundedRectangle(cornerRadius: 16))
         .overlay { RoundedRectangle(cornerRadius: 16).stroke(RTRTheme.border, lineWidth: 1) }
+    }
+
+    private var quickActions: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            RTRSectionHeader("QUICK ACTIONS")
+            HStack(spacing: 10) {
+                NavigationLink { RideNavigationView() } label: { quickTile("Navigate", "location.north.line") }
+                    .buttonStyle(.plain)
+                NavigationLink { PreRideView() } label: { quickTile("Pre-ride check", "checklist") }
+                    .buttonStyle(.plain)
+                NavigationLink { ParkedView() } label: { quickTile("Last parked", "parkingsign.circle") }
+                    .buttonStyle(.plain)
+            }
+        }
+    }
+
+    // Dashboard tile groups, matching the Android buildDashboardTab sections 1:1.
+    private static let rideOverview = ["speedKph", "engineRPM", "odometerKm", "fuelPercent", "gear", "rideModeCode",
+                                       "turnSignalCode", "throttlePercent", "averageSpeedKph", "zeroTo60Seconds", "topSpeedKph", "sideStandStatus"]
+    private static let tripRange = ["tripDistanceKm", "tripTime", "tripMileageKmpl", "cruisingRangeKm", "mileageKmpl", "averageMileageKmpl", "tripFuelL"]
+    private static let lapTimer = ["lapNumber", "lapTime", "bestLapNumber", "bestLapTime"]
+    private static let bikeHealth = ["engineTemperatureC", "batteryVoltage", "frontTyrePsi", "rearTyrePsi"]
+    private static let controls = ["brakeOn", "engineStopSwitch", "displayBrightness", "bikeSpeedLimit"]
+    private static let aroundYou = ["placeName", "altitudeM", "weatherText"]
+
+    private var heroCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(bike.preferredBikeName ?? "Apache RTR 310")
+                        .font(.headline.weight(.bold)).foregroundStyle(.white)
+                    HStack(spacing: 6) {
+                        Circle().fill(bike.isConnected ? RTRTheme.status : Color.gray).frame(width: 8, height: 8)
+                        Text(bike.isConnected ? "Connected" : "Not connected")
+                            .font(.caption.weight(.medium)).foregroundStyle(bike.isConnected ? RTRTheme.status : .gray)
+                    }
+                }
+                Spacer()
+                Button {
+                    if bike.isConnected { bike.disconnect() } else { bike.scan() }
+                } label: {
+                    Text(bike.isConnected ? "Disconnect" : "Connect")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(bike.isConnected ? .white : .black)
+                        .padding(.horizontal, 16).padding(.vertical, 8)
+                        .background(bike.isConnected ? RTRTheme.panel2 : RTRTheme.status, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            Image("ApacheRTR310").resizable().scaledToFit().frame(height: 120).frame(maxWidth: .infinity)
+            Text(bike.connectionMessage).font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("\(bike.notificationCount) notifications received").font(.caption2).foregroundStyle(.gray)
+
+            Divider().overlay(RTRTheme.border)
+            customSlot(0, size: 42)
+            customSlot(1, size: 22)
+            Divider().overlay(RTRTheme.border)
+            HStack(alignment: .top, spacing: 8) {
+                ForEach(2..<5, id: \.self) { i in
+                    VStack(alignment: .leading, spacing: 4) { customSlot(i, size: 18) }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            Divider().overlay(RTRTheme.border)
+            NavigationLink { CustomiseView() } label: {
+                HStack { Spacer()
+                    Image(systemName: "pencil"); Text("Customise")
+                    Spacer() }
+                    .font(.caption.weight(.semibold)).foregroundStyle(RTRTheme.accent)
+            }
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            LinearGradient(colors: [RTRTheme.panel2, RTRTheme.panel], startPoint: .top, endPoint: .bottom),
+            in: RoundedRectangle(cornerRadius: 20)
+        )
+        .overlay { RoundedRectangle(cornerRadius: 20).stroke(RTRTheme.border, lineWidth: 1) }
+    }
+
+    private func tileSection(_ title: String, _ keys: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            RTRSectionHeader(title)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
+                ForEach(keys, id: \.self) { key in
+                    StatTile(value: WidgetCustomiser.format(bike.bikeData, key), caption: Self.caption(for: key))
+                }
+            }
+        }
+    }
+
+    private var performanceSection: some View {
+        let rm = bike.rideMetrics
+        func g(_ v: Double) -> String { String(format: "%.2f", v) }
+        func sprint(_ v: Double) -> String { v < 0 ? "—" : String(format: "%.1f", v) }
+        return VStack(alignment: .leading, spacing: 10) {
+            RTRSectionHeader("PERFORMANCE THIS RIDE")
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
+                StatTile(value: WidgetCustomiser.format(bike.bikeData, "leanAngleDeg"), caption: "LEAN ANGLE · °")
+                StatTile(value: WidgetCustomiser.format(bike.bikeData, "wheelieAngleDeg"), caption: "WHEELIE ANGLE · °")
+                StatTile(value: WidgetCustomiser.format(bike.bikeData, "torqueNm"), caption: "TORQUE · NM")
+                StatTile(value: g(rm.accelerationG), caption: "ACCELERATION · G")
+                StatTile(value: g(rm.maxAccelerationG), caption: "MAX ACCELERATION · G")
+                StatTile(value: g(rm.maxDecelerationG), caption: "MAX BRAKING · G")
+                StatTile(value: sprint(rm.zeroTo60), caption: "0–60 THIS RIDE · S")
+                StatTile(value: sprint(rm.zeroTo100), caption: "0–100 THIS RIDE · S")
+            }
+            Button { bike.resetRideMetrics() } label: {
+                Text("Reset performance").font(.caption.weight(.semibold)).foregroundStyle(RTRTheme.accent)
+            }
+        }
+    }
+
+    private static func caption(for key: String) -> String {
+        guard let m = WidgetCustomiser.metric(key) else { return key.uppercased() }
+        return (m.unit.isEmpty ? m.label : "\(m.label) · \(m.unit)").uppercased()
+    }
+
+    @ViewBuilder private func customSlot(_ slot: Int, size: CGFloat) -> some View {
+        let key = WidgetCustomiser.chosen(AppSettings.shared, slot)
+        VStack(alignment: .leading, spacing: 2) {
+            Text(WidgetCustomiser.metric(key)?.label ?? "")
+                .font(.caption2).foregroundStyle(.secondary)
+            Text(WidgetCustomiser.withUnit(bike.bikeData, key))
+                .font(.system(size: size, weight: .semibold)).foregroundStyle(.white)
+                .lineLimit(1).minimumScaleFactor(0.6)
+        }
+        .monospacedDigit()
+    }
+
+    private func quickTile(_ title: String, _ icon: String) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: icon).font(.title3).foregroundStyle(RTRTheme.accent)
+            Text(title).font(.caption.weight(.medium)).foregroundStyle(.white)
+        }
+        .frame(maxWidth: .infinity, minHeight: 64)
+        .padding(.vertical, 10)
+        .background(RTRTheme.panel, in: RoundedRectangle(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).stroke(RTRTheme.border, lineWidth: 1) }
+    }
+
+    @ViewBuilder private var activeAlertsBanner: some View {
+        let alerts = bike.rideAlerts.activeAlerts()
+        if !alerts.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(alerts.enumerated()), id: \.offset) { _, alert in
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: alert.urgent ? "exclamationmark.triangle.fill" : "bell.fill")
+                            .foregroundStyle(alert.urgent ? RTRTheme.danger : RTRTheme.accent)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(alert.title).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                            if !alert.detail.isEmpty {
+                                Text(alert.detail).font(.caption).foregroundStyle(.white.opacity(0.75))
+                            }
+                        }
+                        Spacer()
+                    }
+                }
+            }
+            .padding()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RTRTheme.danger.opacity(0.14), in: RoundedRectangle(cornerRadius: 16))
+            .overlay { RoundedRectangle(cornerRadius: 16).stroke(RTRTheme.danger.opacity(0.5), lineWidth: 1) }
+        }
     }
 
     private var telemetryGrid: some View {
@@ -329,15 +517,18 @@ private extension String {
 }
 
 enum RTRTheme {
-    static let background = Color.black
-    static let panel = Color(red: 14.0 / 255.0, green: 16.0 / 255.0, blue: 18.0 / 255.0)
-    static let border = Color(red: 40.0 / 255.0, green: 43.0 / 255.0, blue: 46.0 / 255.0)
-    static let accent = Color(red: 233.0 / 255.0, green: 89.0 / 255.0, blue: 55.0 / 255.0)
-    static let status = Color(red: 200.0 / 255.0, green: 241.0 / 255.0, blue: 105.0 / 255.0)
+    static let background = Color(red: 8.0 / 255.0, green: 9.0 / 255.0, blue: 11.0 / 255.0)   // #08090B
+    static let panel = Color(red: 20.0 / 255.0, green: 21.0 / 255.0, blue: 25.0 / 255.0)      // #141519
+    static let panel2 = Color(red: 27.0 / 255.0, green: 29.0 / 255.0, blue: 34.0 / 255.0)     // #1B1D22
+    static let border = Color(red: 38.0 / 255.0, green: 40.0 / 255.0, blue: 46.0 / 255.0)     // #26282E
+    static let accent = Color(red: 233.0 / 255.0, green: 89.0 / 255.0, blue: 55.0 / 255.0)    // burnt orange #E95937
+    static let status = Color(red: 200.0 / 255.0, green: 241.0 / 255.0, blue: 105.0 / 255.0)  // green #C8F169
+    static let danger = Color(red: 190.0 / 255.0, green: 30.0 / 255.0, blue: 30.0 / 255.0)    // #BE1E1E
 }
 
 private struct BikeSettingsView: View {
     @EnvironmentObject private var bike: BikeBLEManager
+    @ObservedObject private var settings = AppSettings.shared
     @Environment(\.dismiss) private var dismiss
     @State private var riderNameDraft = ""
     @State private var musicEnterDraft: BikeMusicAction = .nextTrack
@@ -418,6 +609,12 @@ private struct BikeSettingsView: View {
                     down: $musicDownDraft
                 )
                 Text("Only Enter, Back, and Down events are mapped from current captures. Choose a playback action for each detected double-press.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("MORE") {
+                Text("Ride alerts, crash detection, SOS, tyre, service and vehicle info are on the Advanced tab.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -519,6 +716,24 @@ private struct DPadMusicConfigurator: View {
         .background(Color.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 20))
         .overlay { RoundedRectangle(cornerRadius: 20).stroke(RTRTheme.border, style: StrokeStyle(lineWidth: 1, dash: [4, 3])) }
         .accessibilityLabel("\(title), not mapped")
+    }
+}
+
+private struct StatTile: View {
+    let value: String
+    let caption: String
+    var body: some View {
+        VStack(spacing: 4) {
+            Text(value).font(.title3.weight(.semibold)).foregroundStyle(.white)
+                .lineLimit(1).minimumScaleFactor(0.55)
+            Text(caption).font(.system(size: 8.5, weight: .semibold)).foregroundStyle(.secondary)
+                .lineLimit(2).multilineTextAlignment(.center).tracking(0.4)
+        }
+        .frame(maxWidth: .infinity, minHeight: 62)
+        .padding(.vertical, 10).padding(.horizontal, 6)
+        .background(RTRTheme.panel, in: RoundedRectangle(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).stroke(RTRTheme.border, lineWidth: 1) }
+        .monospacedDigit()
     }
 }
 

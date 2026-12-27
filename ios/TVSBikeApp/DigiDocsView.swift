@@ -32,13 +32,14 @@ struct DigiDocsView: View {
                 Picker("Bike document slot", selection: $selectedSlot) {
                     ForEach(1...3, id: \.self) { slot in Text("Slot \(slot)").tag(slot) }
                 }
+                .pickerStyle(.segmented)
                 if bike.documentTransferActive {
                     ProgressView(value: bike.documentTransferProgress)
                     Text(bike.documentTransferMessage).font(.caption).foregroundStyle(.secondary)
                 } else if !bike.documentTransferMessage.isEmpty {
                     Text(bike.documentTransferMessage).font(.caption).foregroundStyle(.secondary)
                 }
-                Text("The app prepares an 800 × 480 RGB565 image, matching the bike’s 5:3 transfer canvas.")
+                Text("The app prepares an 800 × 480 PNG, matching the bike’s 5:3 display — the same format the official app sends.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 

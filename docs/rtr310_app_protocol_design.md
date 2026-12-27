@@ -1,6 +1,8 @@
 # Apache RTR 310 Companion App — Communication, Protocol & Data Design Document
 
-> **Source basis:** Static analysis of `TVS Connect.apk` (`versionName: 8.14.3`, `versionCode: 339`, extracted in `apk_analysis/tvs_connect/`).  
+> **Note.** This is an early design document from static analysis. Where it disagrees with [`bike_ble_protocol.md`](bike_ble_protocol.md) or [`cluster_arrow_mapping.md`](cluster_arrow_mapping.md), those are right. It describes the official app, not what RTR Link includes.
+
+> **Source basis:** Static analysis of `TVS Connect.apk` (`versionName: 8.14.3`, `versionCode: 339`).  
 > **Target vehicle:** TVS Apache RTR 310 (`VehicleCode.APACHE_U400`, `vehicleTypeId = "33"`), which uses the unified Apache protocol stack (`com.tvsm.unified.apache.*`, `com.tvs.bike.core.protocol.apache.*`, `com.tvs.ble.feature.*`).  
 > **Scope:** Full Apache RTR 310 app feature set — including Live Dashboard & Widgets, Phone/Infotainment Sync, Vehicle Health & TPMS, Alerts & Safety, DigiDoc, Settings, **Navigation & Saved Places** (with provider-agnostic design for future Google Maps integration), **Voice Assist & Smart Talk**, and **Ride Logging, Analytics, Tours & Sharing**.
 >
