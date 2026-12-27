@@ -39,7 +39,7 @@ The Bluetooth features do not work in an emulator.
 3. The app connects to the bike by itself. If it does not, open **Settings → Scan for bikes** and choose yours.
 4. Accept the pairing request if the bike shows one.
 
-Turn on the other features in **Settings**. Each one asks for its own permission when you switch it on.
+On first start the app asks for all its permissions together. Refuse any you do not want: only the features that need them stop working. You can turn features on and off in **Settings**.
 
 ## 5. Google Maps turns on the bike
 

@@ -16,6 +16,13 @@ TVS, Apache and RTR are trademarks of their owners. They are used here only to s
 
 `android/app/src/main/java/com/rtrlink/android/ManeuverIcon.java` uses the method and the captured icon data from [arahin](https://github.com/rikurunico/arahin), copyright (c) 2026 Wazir Qorni Abud, under the MIT licence. The full licence text is in that file and must stay there.
 
+## Alarm sounds
+
+The indicator and side stand sounds are shortened from two recordings by freesound_community, named "car blinker" (99033) and "car seatbelt alarm" (86950). The file names match Pixabay's format, so the [Pixabay Content License](https://pixabay.com/service/license-summary/) should apply. It does not allow the sounds to be sold or shared on their own.
+
+- `android/app/src/main/res/raw/blinker.ogg` and `stand_alarm.ogg`
+- `ios/TVSBikeApp/blinker.caf` and `stand_alarm.caf`
+
 ## Google Navigation SDK and Maps SDK for iOS
 
 Xcode downloads these when you build the iOS app. They are not in this repository and are covered by Google's own terms. You need your own API key.

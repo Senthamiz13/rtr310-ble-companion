@@ -32,7 +32,7 @@ Set the app's signing configuration in Android Studio to produce a distributable
 
 Allow **Nearby devices** when prompted (and Location on older Android versions). Keep the bike nearby with ignition on. The app scans for the known TVS custom service and will connect to the previously selected device, or the first matching bike if none has been selected. Configure the preferred bike and rider name in Settings.
 
-Phone, contacts, SMS and location permissions are requested only for the features that use them. Song details and navigation need notification access. Weather is off by default; when on, it sends a position rounded to about 1 km to open-meteo.com.
+On first start the app asks for its phone, contacts, SMS and location permissions together. Each is used only by the features that need it, and can be refused. Song details and navigation need notification access. Weather is off by default; when on, it sends a position rounded to about 1 km to open-meteo.com.
 
 The foreground notification is required by Android to keep the BLE connection alive while the app is backgrounded. Android controls background execution and scan behavior, so reconnect is not guaranteed to be instantaneous. Stop the connection from the app before riding if you do not want it active.
 
